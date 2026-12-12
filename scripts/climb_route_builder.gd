@@ -9,7 +9,11 @@ extends RefCounted
 ## Usa la misma curva suave que el modo Carreras (RaceTrackBuilder) para el trazado en
 ## planta, y encima le aplica un perfil de altura por secciones.
 
-enum Kind {FLAT, RAMP, LEDGE, BEAM, KICK, GAP, LAND, CHECKPOINT, SUMMIT}
+enum Kind {FLAT, RAMP, LEDGE, BEAM, KICK, GAP, LAND, CHECKPOINT, SUMMIT, PLANK, PGAP, STEPGAP}
+# Tramos que no se dibujan (vacío): salto con trampolín, hueco entre tablones y escalón
+const NODRAW: Array[int] = [Kind.GAP, Kind.PGAP, Kind.STEPGAP]
+const PLANK_DROP := 0.25 # cada tablón empieza un poco más abajo que donde terminó el anterior
+const STEP_RISE := 1.25 # escalón: muro que solo se pasa con el mini-salto (Shift/F)
 
 const STEP := RaceTrackBuilder.SAMPLE_STEP # 2 m entre muestras
 const SEG_SAMPLES := 8
@@ -43,6 +47,7 @@ static func generate(rng: RandomNumberGenerator, difficulty: int) -> Dictionary:
 	var ramp_grade := 0.13 + 0.018 * float(d)
 	var ledge_w := 5.2 - 0.22 * float(d)
 	var beam_w := 3.9 - 0.12 * float(d)
+	var plank_w := 4.8 - 0.15 * float(d)
 
 	var w := {
 		"samples": PackedVector3Array([Vector3(0.0, 0.0, -START_LEN)]),
@@ -50,6 +55,7 @@ static func generate(rng: RandomNumberGenerator, difficulty: int) -> Dictionary:
 		"widths": PackedFloat32Array(),
 		"grades": PackedFloat32Array(),
 		"heading": 0.0,
+		"hops": [],
 	}
 	var checkpoints: Array[int] = []
 	_straight(w, 8, Kind.FLAT, ENTRY_WIDTH, 0.04)
@@ -72,6 +78,19 @@ static func generate(rng: RandomNumberGenerator, difficulty: int) -> Dictionary:
 				_straight(w, 8, Kind.LAND, 8.6, 0.0)
 			Kind.BEAM:
 				_straight(w, rng.randi_range(10, 13), Kind.BEAM, beam_w, 0.03)
+			Kind.PLANK:
+				# Tablones sueltos con huecos de 2 m: no hay que frenar
+				for _pl in range(rng.randi_range(4, 5 + d / 2)):
+					_straight(w, 4, Kind.PLANK, plank_w, 0.11)
+					_straight(w, 1, Kind.PGAP, 0.0, 0.0)
+				_straight(w, 4, Kind.PLANK, plank_w, 0.0)
+			Kind.STEPGAP:
+				# Escalones: muro de 1.25 m tras un hueco; hay que saltar (Shift/F) a tiempo
+				for _st in range(2 if d < 3 else 3):
+					_straight(w, 12, Kind.FLAT, 6.6, 0.0)
+					_straight(w, 1, Kind.STEPGAP, 0.0, 0.0)
+					(w["hops"] as Array).append((w["kinds"] as PackedInt32Array).size())
+				_straight(w, 6, Kind.FLAT, 6.6, 0.0)
 			Kind.LEDGE:
 				_arc(w, rng, rng.randf_range(26.0, 40.0), rng.randf_range(40.0, 75.0), Kind.LEDGE, ledge_w, 0.07)
 			Kind.RAMP:
@@ -105,6 +124,10 @@ static func generate(rng: RandomNumberGenerator, difficulty: int) -> Dictionary:
 		var prev := kinds[k - 1]
 		if prev == Kind.GAP:
 			samples[k].y = (kick_top - LAND_DROP) if kinds[k] == Kind.LAND else samples[k - 1].y
+		elif prev == Kind.PGAP:
+			samples[k].y = samples[k - 1].y - PLANK_DROP
+		elif prev == Kind.STEPGAP:
+			samples[k].y = samples[k - 1].y + STEP_RISE
 		else:
 			samples[k].y = samples[k - 1].y + grades[k - 1] * STEP
 		if kinds[k] == Kind.GAP and prev == Kind.KICK:
@@ -116,17 +139,17 @@ static func generate(rng: RandomNumberGenerator, difficulty: int) -> Dictionary:
 	# Suavizar anchos (transiciones de ~4 m) sin tocar los huecos
 	var smooth := widths.duplicate()
 	for k in range(1, n - 1):
-		if kinds[k] == Kind.GAP:
+		if kinds[k] in NODRAW:
 			continue
 		var acc := 0.0
 		var cnt := 0
 		for o in [-1, 0, 1]:
-			if kinds[k + o] != Kind.GAP:
+			if not (kinds[k + o] in NODRAW):
 				acc += widths[k + o]
 				cnt += 1
 		smooth[k] = acc / float(cnt)
 
-	return {"samples": samples, "kinds": kinds, "widths": smooth, "checkpoints": checkpoints}
+	return {"samples": samples, "kinds": kinds, "widths": smooth, "checkpoints": checkpoints, "hops": w["hops"]}
 
 
 static func _dir(heading_deg: float) -> Vector3:
@@ -186,7 +209,9 @@ static func _fill(kinds: PackedInt32Array, widths: PackedFloat32Array, grades: P
 
 
 static func _pick_obstacle(rng: RandomNumberGenerator, d: int, last_kind: int) -> int:
-	var pool: Array[int] = [Kind.RAMP, Kind.RAMP, Kind.RAMP, Kind.LEDGE, Kind.LEDGE, Kind.BEAM, Kind.GAP, Kind.GAP]
+	var pool: Array[int] = [Kind.RAMP, Kind.RAMP, Kind.LEDGE, Kind.LEDGE, Kind.BEAM, Kind.GAP, Kind.GAP, Kind.PLANK, Kind.PLANK]
+	if d >= 1:
+		pool.append(Kind.STEPGAP)
 	if d >= 2:
 		pool.append(Kind.BEAM)
 		pool.append(Kind.GAP)
@@ -246,11 +271,27 @@ static func build_pieces(route: Dictionary, theme_id: String) -> Array[TrackPiec
 		var lane_scales: Array[float] = []
 		for k in range(a + 2, b + 1, 2):
 			p.local_waypoints.append(inv * samples[k])
-			lane_scales.append(lane_scale_for_width(widths[k]) if kinds[k] != Kind.GAP else 0.0)
+			lane_scales.append(lane_scale_for_width(widths[k]) if not (kinds[k] in NODRAW) else 0.0)
 		if p.local_waypoints.is_empty():
 			p.local_waypoints.append(inv * samples[b])
 			lane_scales.append(lane_scale_for_width(widths[b]))
 		p.set_meta("wp_lane_scale", lane_scales)
+		var hop_pts: Array[Vector3] = []
+		for h in route.get("hops", []):
+			var hi: int = h
+			if hi > a and hi <= b:
+				hop_pts.append(samples[hi])
+				# Cartel "¡SALTA!" sobre el escalón
+				var sign := Label3D.new()
+				sign.text = "⬆ ¡SALTA! (Shift/F)"
+				sign.font_size = 72
+				sign.pixel_size = 0.02
+				sign.modulate = Color("#facc15")
+				sign.outline_size = 16
+				sign.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+				sign.position = inv * (samples[hi] + Vector3(0.0, 3.6, 0.0))
+				p.add_child(sign)
+		p.set_meta("hop_points", hop_pts)
 		p.exit_transform = inv * RaceTrackBuilder.frame_at(samples, b)
 		pieces.append(p)
 		if is_cp:
@@ -278,6 +319,12 @@ static func _mat(key: String) -> StandardMaterial3D:
 			m = VisualProps.make_emissive_mat(Color("#facc15"), 2.0, 0.3)
 		"support":
 			m = TrackPiece._make_mat(Color("#475569"), 0.9, 0.05)
+		"side_red":
+			m = TrackPiece._make_mat(Color("#dc2626"), 0.45, 0.1)
+		"side_white":
+			m = TrackPiece._make_mat(Color("#f1f5f9"), 0.45, 0.1)
+		"plank":
+			m = TrackPiece._make_mat(Color("#b45309"), 0.8, 0.0)
 		_:
 			m = RaceTrackBuilder.road_material()
 	_mats[key] = m
@@ -292,12 +339,12 @@ static func _build_piece_mesh(p: TrackPiece, samples: PackedVector3Array, kinds:
 	var any_deck := false
 
 	for i in range(s, e):
-		if kinds[i] == Kind.GAP:
+		if kinds[i] in NODRAW:
 			continue
 		var f0 := RaceTrackBuilder.frame_at(samples, i)
 		var f1 := RaceTrackBuilder.frame_at(samples, i + 1)
 		var w0 := widths[i] * 0.5
-		var w1 := widths[i + 1] * 0.5 if kinds[i + 1] != Kind.GAP else w0
+		var w1 := widths[i + 1] * 0.5 if not (kinds[i + 1] in NODRAW) else w0
 		var c0 := inv * f0.origin
 		var c1 := inv * f1.origin
 		var lr0 := inv.basis * f0.basis.x
@@ -311,6 +358,8 @@ static func _build_piece_mesh(p: TrackPiece, samples: PackedVector3Array, kinds:
 			key = "kick"
 		elif kinds[i] == Kind.CHECKPOINT or kinds[i] == Kind.SUMMIT:
 			key = "pad"
+		elif kinds[i] == Kind.PLANK:
+			key = "plank"
 		if not decks.has(key):
 			var st := SurfaceTool.new()
 			st.begin(Mesh.PRIMITIVE_TRIANGLES)
@@ -318,13 +367,23 @@ static func _build_piece_mesh(p: TrackPiece, samples: PackedVector3Array, kinds:
 		var road: SurfaceTool = decks[key]
 		TrackPiece._add_quad_cw(road, l0, l1, rr1, rr0, Vector3.UP)
 		TrackPiece._add_quad_cw(road, rr0 + down, rr1 + down, l1 + down, l0 + down, Vector3.DOWN)
-		TrackPiece._add_quad_cw(road, l0 + down, l1 + down, l1, l0, -lr0)
-		TrackPiece._add_quad_cw(road, rr0, rr1, rr1 + down, rr0 + down, lr0)
-		# Tapa frontal/trasera en los bordes del vacío
-		if kinds[i + 1] == Kind.GAP:
-			TrackPiece._add_quad_cw(road, rr1, l1, l1 + down, rr1 + down, inv.basis * -f1.basis.z)
-		if i > 0 and kinds[i - 1] == Kind.GAP:
-			TrackPiece._add_quad_cw(road, l0, rr0, rr0 + down, l0 + down, inv.basis * f0.basis.z)
+		# Costados a franjas rojas y blancas (estilo estadio de acrobacias)
+		var skey := "side_red" if (i / 2) % 2 == 0 else "side_white"
+		if not decks.has(skey):
+			var sst := SurfaceTool.new()
+			sst.begin(Mesh.PRIMITIVE_TRIANGLES)
+			decks[skey] = sst
+		var side: SurfaceTool = decks[skey]
+		TrackPiece._add_quad_cw(side, l0 + down, l1 + down, l1, l0, -lr0)
+		TrackPiece._add_quad_cw(side, rr0, rr1, rr1 + down, rr0 + down, lr0)
+		# Tapa frontal/trasera en los bordes del vacío (el escalón tiene un muro completo)
+		if kinds[i + 1] in NODRAW:
+			TrackPiece._add_quad_cw(side, rr1, l1, l1 + down, rr1 + down, inv.basis * -f1.basis.z)
+		if i > 0 and kinds[i - 1] in NODRAW:
+			var riser := down
+			if kinds[i - 1] == Kind.STEPGAP:
+				riser = Vector3(0.0, -(STEP_RISE + TrackPiece.ROAD_THICKNESS), 0.0)
+			TrackPiece._add_quad_cw(side, l0, rr0, rr0 + riser, l0 + riser, inv.basis * f0.basis.z)
 		any_deck = true
 
 		# Bordes luminosos: cian = seguro, rojo/blanco = angosto (cornisa/viga), dorado = trampolín
@@ -368,7 +427,7 @@ static func _build_piece_mesh(p: TrackPiece, samples: PackedVector3Array, kinds:
 
 	# Pilar de soporte bajo la ruta (sin colisión): se pierde hacia el vacío
 	var mid_i := (s + e) / 2
-	if kinds[mid_i] != Kind.GAP and samples[mid_i].y > 4.0 and seg_idx % 2 == 0:
+	if not (kinds[mid_i] in NODRAW) and samples[mid_i].y > 4.0 and seg_idx % 2 == 0:
 		var top := samples[mid_i].y - TrackPiece.ROAD_THICKNESS
 		var h := top - SUPPORT_BOTTOM_Y
 		var pillar := MeshInstance3D.new()
@@ -380,7 +439,7 @@ static func _build_piece_mesh(p: TrackPiece, samples: PackedVector3Array, kinds:
 		cyl.radial_segments = 10
 		cyl.rings = 1
 		pillar.mesh = cyl
-		pillar.material_override = _mat("support")
+		pillar.material_override = _mat("side_red" if seg_idx % 4 == 0 else "support")
 		pillar.position = inv * Vector3(samples[mid_i].x, top - h * 0.5, samples[mid_i].z)
 		p.add_child(pillar)
 		p._all_meshes.append(pillar)

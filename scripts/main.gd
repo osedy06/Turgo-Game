@@ -1271,6 +1271,7 @@ func _start_race_countdown() -> void:
 		c.ai_mode = "race"
 		c.ai_waypoints = track_manager.all_world_waypoints.duplicate()
 		c.ai_lane_scales = track_manager.all_waypoint_lane_scales.duplicate()
+		c.ai_hop_points = track_manager.all_hop_points.duplicate()
 		c.ai_waypoint_idx = 0
 
 	var is_local_2p_cam := (human_player_count == 2 and (net == null or not net.is_online))

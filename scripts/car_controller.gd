@@ -99,6 +99,7 @@ var _drift_tier: int = 0
 var ai_mode: String = "race" # "race" or "parking"
 var ai_waypoints: Array[Vector3] = []
 var ai_lane_scales: PackedFloat32Array = PackedFloat32Array() # por waypoint; vacío = sin límite
+var ai_hop_points: Array[Vector3] = [] # escalones: el bot usa el mini-salto al llegar
 var ai_waypoint_idx: int = 0
 var ai_parking_arena: ParkingArena = null
 var ai_target_spot: ParkingSpot = null
@@ -881,6 +882,20 @@ func _compute_bot_inputs(delta: float) -> Vector3:
 			else:
 				break
 
+		# Escalones del parkour: saltar justo antes del borde
+		if not ai_hop_points.is_empty() and _hop_cooldown <= 0.0 and is_on_floor() and speed > 6.0:
+			var fwd_h := -global_transform.basis.z
+			fwd_h.y = 0.0
+			fwd_h = fwd_h.normalized()
+			for hp in ai_hop_points:
+				var to_h := hp - global_position
+				if absf(to_h.y) > 3.0:
+					continue
+				to_h.y = 0.0
+				var dist_h := to_h.length()
+				if dist_h < 6.2 and dist_h > 2.4 and to_h.normalized().dot(fwd_h) > 0.8:
+					try_mini_hop()
+					break
 		var look_idx := mini(ai_waypoint_idx + 1, ai_waypoints.size() - 1)
 		target_pos = ai_waypoints[ai_waypoint_idx].lerp(ai_waypoints[look_idx], 0.45)
 		# Small lane offset except near narrow/jump sections

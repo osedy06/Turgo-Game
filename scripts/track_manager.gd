@@ -17,6 +17,8 @@ var current_tip: Transform3D = Transform3D.IDENTITY
 var all_world_waypoints: Array[Vector3] = []
 # Cuánto puede separarse un bot de la línea central en cada waypoint (1 = libre, 0 = centro exacto)
 var all_waypoint_lane_scales: PackedFloat32Array = PackedFloat32Array()
+# Bordes de escalones donde hay que usar el mini-salto (los bots también saltan ahí)
+var all_hop_points: Array[Vector3] = []
 
 var _pieces_root: Node3D
 var _scenery_root: Node3D
@@ -793,7 +795,10 @@ func get_min_track_y() -> float:
 func _rebuild_waypoints() -> void:
 	all_world_waypoints.clear()
 	all_waypoint_lane_scales.clear()
+	all_hop_points.clear()
 	for p in placed_pieces:
+		for hp in p.get_meta("hop_points", []):
+			all_hop_points.append(hp)
 		var scales: Array = p.get_meta("wp_lane_scale", [])
 		var wps := p.get_world_waypoints()
 		for wi in range(wps.size()):
