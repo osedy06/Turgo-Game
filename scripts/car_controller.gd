@@ -105,6 +105,14 @@ var ai_parking_arena: ParkingArena = null
 var ai_target_spot: ParkingSpot = null
 # Modo "Mi puesto": salir hacia adelante del puesto anterior, luego punto de entrada, luego el puesto
 var _ai_route: Array = [] # puntos {p, v} hasta el puesto (parqueo de retos)
+
+
+func reset_parking_route() -> void:
+	# Tras caer y reaparecer en el anillo: rehacer la ruta desde aquí.
+	if is_instance_valid(ai_parking_arena) and is_instance_valid(ai_target_spot):
+		_ai_route = ai_parking_arena.get_bot_route(self, null, ai_target_spot)
+		_ai_route_idx = 0
+
 var _ai_route_idx: int = 0
 var _ai_park_wait: float = 0.0
 var ai_lane_offset: float = 0.0

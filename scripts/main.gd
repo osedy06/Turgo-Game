@@ -975,8 +975,7 @@ func _respawn_local_car() -> void:
 			var t := track_manager.get_piece_respawn_transform(local_car.safe_piece_idx, 0.0)
 			local_car.respawn_on_track(t, track_manager.get_waypoint_index_for_piece(local_car.safe_piece_idx))
 	elif state == GameState.PARKING_ACTIVE and is_instance_valid(parking_arena):
-		var sp_idx := clampi(racers.find(local_car), 0, 3)
-		local_car.reset_to_transform(parking_arena.get_spawn_transforms()[sp_idx])
+		local_car.reset_to_transform(parking_arena.get_fall_respawn(local_car))
 	else:
 		return
 	local_car.controls_enabled = true
@@ -1868,10 +1867,12 @@ func _on_car_fell_off(c: CarController) -> void:
 		scores[c] = maxi(0, int(scores.get(c, 0)) - 25)
 		_refresh_leaderboard()
 		if is_instance_valid(parking_arena):
-			var idx := racers.find(c)
-			var spawns := parking_arena.get_spawn_transforms()
-			c.reset_to_transform(spawns[maxi(0, idx) % spawns.size()])
+			c.reset_to_transform(parking_arena.get_fall_respawn(c))
 			c.controls_enabled = true
+			if not c.is_human():
+				c.reset_parking_route()
+			elif c == _get_local_car():
+				cam.snap_to_target(c.global_position)
 
 	elif state == GameState.COLLAPSE_ACTIVE:
 		if not collapse_elim_order.has(c):
@@ -2286,8 +2287,8 @@ func _refresh_scenic_island_clearance() -> void:
 		var blocked := false
 
 		if is_instance_valid(parking_arena):
-			# Keep clear of the entire 96m x 106m Parking Arena footprint
-			if absf(ipos.x) < 52.0 and ipos.y > -58.0 and ipos.y < 60.0:
+			# Las pistas flotantes del parqueo llegan hasta ~150 m del centro
+			if ipos.length() < 160.0:
 				blocked = true
 		elif is_instance_valid(collapse_arena):
 			# Keep clear of the Final Collapse Island footprint

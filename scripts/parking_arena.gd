@@ -15,6 +15,8 @@ var spots_per_player: int = 3
 var _own_spawns: Array[Transform3D] = []
 var _sites: Array = [] # {spot, entry:[{p,v}], exit:[{p,v}]}
 var _hop_points: Array[Vector3] = []
+var ring_radius := 45.0
+var ring_half_w := 4.5
 var _bot_order: Dictionary = {}
 
 
@@ -152,15 +154,70 @@ func set_viewer(car: CarController) -> void:
 
 
 func get_bot_route(car: CarController, from_spot: ParkingSpot, to_spot: ParkingSpot) -> Array:
-	# Ruta de puntos {p, v}: salida del sitio anterior (si hay) + entrada al siguiente.
+	# Ruta de puntos {p, v}: salida del sitio anterior (o desde donde está el carro),
+	# vuelta por el anillo flotante y entrada al siguiente reto.
 	var route: Array = []
+	var start := car.global_position if is_instance_valid(car) else Vector3.ZERO
+	var from_site: Dictionary = {}
+	var to_site: Dictionary = {}
 	for st in _sites:
 		if st["spot"] == from_spot:
-			route.append_array(st["exit"])
-	for st in _sites:
+			from_site = st
 		if st["spot"] == to_spot:
-			route.append_array(st["entry"])
+			to_site = st
+	if not from_site.is_empty():
+		route.append_array(from_site["exit"])
+		start = (from_site["exit"].back() as Dictionary)["p"]
+	else:
+		var flat := Vector2(start.x, start.z).length()
+		if flat < ring_radius - ring_half_w - 0.5:
+			# En la plaza o en un puente: salir por el puente más cercano
+			var a0 := _angle_of(start)
+			var best := 0.0
+			var best_d := 999.0
+			for k in range(4):
+				var sa := deg_to_rad(-45.0 - 90.0 * float(k))
+				var dd := absf(wrapf(sa - a0, -PI, PI))
+				if dd < best_d:
+					best_d = dd
+					best = sa
+			if flat < 10.0:
+				route.append({"p": _ring_point(best, 8.0), "v": 12.0})
+			route.append({"p": _ring_point(best, ring_radius - ring_half_w - 3.0), "v": 18.0})
+			route.append({"p": _ring_point(best, ring_radius), "v": 12.0})
+			start = _ring_point(best, ring_radius)
+	if to_site.is_empty():
+		return route
+	var target: Vector3 = (to_site["entry"][0] as Dictionary)["p"]
+	var a_s := _angle_of(start)
+	var a_t := _angle_of(target)
+	var da := wrapf(a_t - a_s, -PI, PI)
+	var steps := int(absf(da) / deg_to_rad(11.0))
+	for k in range(1, steps + 1):
+		route.append({"p": _ring_point(a_s + da * float(k) / float(steps + 1), ring_radius), "v": 20.0})
+	route.append_array(to_site["entry"])
 	return route
+
+
+func _angle_of(p: Vector3) -> float:
+	return atan2(p.x, -p.z)
+
+
+func _ring_point(a: float, r: float) -> Vector3:
+	return Vector3(sin(a) * r, 0.0, -cos(a) * r)
+
+
+func get_fall_respawn(car: CarController) -> Transform3D:
+	# Si te caes, vuelves al anillo a la altura de donde caíste, mirando hacia tu próximo puesto.
+	var a := _angle_of(car.global_position)
+	var p := _ring_point(a, ring_radius) + Vector3(0.0, 0.65, 0.0)
+	var tangent := Vector3(cos(a), 0.0, sin(a))
+	var nxt := get_next_spot_for(car)
+	if is_instance_valid(nxt):
+		var da := wrapf(_angle_of(nxt.global_position) - a, -PI, PI)
+		if da < 0.0:
+			tangent = -tangent
+	return Transform3D(Basis.looking_at(tangent, Vector3.UP), p)
 
 
 func _box_at(builder: TrackPiece, xf: Transform3D, size: Vector3, mat: Material, collide: bool) -> void:

@@ -1027,7 +1027,7 @@ func _build_selection_hub() -> void:
 	top_row.add_child(_hub_tab_rooms_btn)
 
 	var tab_garage_btn := Button.new()
-	tab_garage_btn.text = "🎨  GARAJE 3D"
+	tab_garage_btn.text = "🎨  GARAJE"
 	tab_garage_btn.custom_minimum_size = Vector2(154, 40)
 	tab_garage_btn.add_theme_font_size_override("font_size", 15)
 	tab_garage_btn.add_theme_color_override("font_color", Color("#ffd166"))
@@ -1048,9 +1048,12 @@ func _build_selection_hub() -> void:
 	body_margin.add_theme_constant_override("margin_right", 24)
 	body_margin.add_theme_constant_override("margin_top", 84)
 	body_margin.add_theme_constant_override("margin_bottom", 18)
+	# Este contenedor cubre toda la pantalla: no debe tragarse los clics de los botones de arriba (Garaje).
+	body_margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_title_overlay.add_child(body_margin)
 
 	var content_stack := Control.new()
+	content_stack.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	content_stack.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	content_stack.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	body_margin.add_child(content_stack)
@@ -1120,7 +1123,10 @@ func _build_hub_modes_view(parent: Control) -> void:
 		theme_grid.add_child(sb)
 		_season_btns[sid] = sb
 
-	var left_tip := _make_label("💡 Gira el mundo en vivo detrás del menú\n🎨 Entra al GARAJE 3D para elegir tu auto", 11, Color("#94a3b8"))
+	var left_tip := _make_label("💡 Gira el mundo en vivo detrás del menú\n🎨 Entra al GARAJE para elegir tu auto", 11, Color("#94a3b8"))
+	for wl in [_summary_world_lbl, _summary_mode_lbl, rules_lbl, left_tip]:
+		(wl as Label).autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		(wl as Label).custom_minimum_size.x = 120
 	left_tip.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	left_vb.add_child(left_tip)
 
@@ -1131,10 +1137,10 @@ func _build_hub_modes_view(parent: Control) -> void:
 	_hub_modes_view.add_child(right_panel)
 
 	var right_vb := VBoxContainer.new()
-	right_vb.add_theme_constant_override("separation", 12)
+	right_vb.add_theme_constant_override("separation", 8)
 	right_panel.add_child(right_vb)
 
-	var hero_title := _make_label("🔥  ELIGE TU MODO  🔥", 30, Color("#ffd166"))
+	var hero_title := _make_label("🔥  ELIGE TU MODO  🔥", 26, Color("#ffd166"))
 	hero_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hero_title.add_theme_constant_override("outline_size", 6)
 	hero_title.add_theme_color_override("font_outline_color", Color("#9d174d"))
@@ -1157,7 +1163,7 @@ func _build_hub_modes_view(parent: Control) -> void:
 		{
 			"id": "random_circuit",
 			"title": "CARRERA",
-			"sub": "Curvas • Vueltas • Pura conducción",
+			"sub": "De A a B • Curvas cerradas • Pura conducción",
 			"img": "res://assets/ui/card_carrera.jpg",
 			"color": Color("#ec4899"),
 		},
@@ -1199,7 +1205,7 @@ func _build_hub_modes_view(parent: Control) -> void:
 		tex_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 		tex_rect.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		tex_rect.size_flags_vertical = Control.SIZE_EXPAND_FILL
-		tex_rect.custom_minimum_size = Vector2(0, 130)
+		tex_rect.custom_minimum_size = Vector2(0, 108)
 		card_vb.add_child(tex_rect)
 
 		var title_lbl := _make_label(md["title"], 22, Color.WHITE)
@@ -1259,6 +1265,7 @@ func _build_hub_modes_view(parent: Control) -> void:
 	# Block B: Pistas
 	var pi_vb := VBoxContainer.new()
 	pi_vb.add_theme_constant_override("separation", 5)
+	pi_vb.visible = false # Carrera = solo de punto A a punto B (sin vueltas)
 	opt_grid.add_child(pi_vb)
 	pi_vb.add_child(_make_label("🔁  Vueltas", 13, Color("#ffd166")))
 	var pi_row := HBoxContainer.new()
@@ -1283,6 +1290,7 @@ func _build_hub_modes_view(parent: Control) -> void:
 	opt_grid.add_child(st_vb)
 	var st_top := HBoxContainer.new()
 	st_top.add_theme_constant_override("separation", 6)
+	st_top.visible = false # un solo trazado: A → B
 	st_vb.add_child(st_top)
 	st_top.add_child(_make_label("🛣️ Trazado:", 13, Color("#e2e8f0")))
 	_style_btns.clear()
@@ -1370,6 +1378,9 @@ func _build_hub_modes_view(parent: Control) -> void:
 
 	_mode_hint_lbl = _make_label("", 13, Color("#f1f5f9"))
 	_mode_hint_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	# Con autowrap el texto largo ya no ensancha el panel (antes se salía de la ventana)
+	_mode_hint_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_mode_hint_lbl.custom_minimum_size = Vector2(200, 0)
 	_mode_hint_lbl.visible = false
 	right_vb.add_child(_mode_hint_lbl)
 
@@ -1422,7 +1433,7 @@ func _build_hub_modes_view(parent: Control) -> void:
 	var play_btn := Button.new()
 	play_btn.text = "▶   ¡ARRANCAR!"
 	play_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	play_btn.custom_minimum_size = Vector2(0, 56)
+	play_btn.custom_minimum_size = Vector2(0, 50)
 	play_btn.add_theme_font_size_override("font_size", 26)
 	play_btn.add_theme_color_override("font_color", Color.WHITE)
 	play_btn.add_theme_constant_override("outline_size", 5)
@@ -1448,8 +1459,8 @@ func _build_hub_modes_view(parent: Control) -> void:
 	right_vb.add_child(_ctrl_lbl)
 
 	_set_random_length(24)
-	_set_random_tracks(3)
-	_set_random_style("circuit")
+	_set_random_tracks(1)
+	_set_random_style("sprint")
 	_set_gearbox("auto")
 	_set_parkour_route("climb")
 	_set_parking_count(5)
@@ -1765,7 +1776,7 @@ func _refresh_summary_labels() -> void:
 				for w in ProgressManager.PARKOUR_CAMPAIGN:
 					if _parkour_completed.has(str(w["id"])):
 						done_cnt += 1
-				var route_txt := "ASCENSO MORTAL" if _pk_route == "climb" else "MARATÓN 30 CP"
+				var route_txt := "ASCENSO MULTIRRUTA"
 				_summary_mode_lbl.text = "🎢 PARKOUR · %s · %d / %d MUNDOS" % [route_txt, done_cnt, ProgressManager.PARKOUR_CAMPAIGN.size()]
 			"parking_chaos":
 				_summary_mode_lbl.text = "🅿️ PARQUEO DE RETOS · %d PUESTOS POR JUGADOR" % _park_count
@@ -1801,14 +1812,14 @@ func _select_local_mode(mode_id: String) -> void:
 	if _random_opts_box:
 		_random_opts_box.visible = is_rand
 	if _parkour_opts_box:
-		_parkour_opts_box.visible = (mode_id == "gta_parkour")
+		_parkour_opts_box.visible = false # Parkour es una sola modalidad (Ascenso con varias rutas)
 	if _parking_opts_box:
 		_parking_opts_box.visible = (mode_id == "parking_chaos")
 	if _mode_hint_lbl:
 		_mode_hint_lbl.visible = not is_rand
 		match mode_id:
 			"gta_parkour":
-				_mode_hint_lbl.text = "🎢 6 mundos, cada uno más mortal: supera uno para abrir el siguiente · [Shift/F] Salto · [R] Checkpoint"
+				_mode_hint_lbl.text = "🧗 Sube hasta la cima: en cada tramo eliges tu camino (principal, saltos o vigas). Todas las rutas llevan al mismo checkpoint · [Shift/F] Salto · [R] Checkpoint"
 			"parking_chaos":
 				_mode_hint_lbl.text = _parking_hint()
 	# If entering Parkour while a locked world is selected, snap to highest unlocked campaign world!
@@ -1857,7 +1868,7 @@ func _set_parking_count(pid: int) -> void:
 
 
 func _parking_hint() -> String:
-	return "🅿️ Todos deben estacionar en TODOS los puestos (techo, isla con salto, puente, escalón, laberinto…). Entra derecho y frena: gana quien termine primero."
+	return "🅿️ Pistas flotantes en el vacío: estaciona en TODOS los puestos (techo, isla con salto, puente angosto, escalón…). Si caes, vuelves al anillo. Gana quien termine primero."
 
 
 func _set_parkour_route(rid: String) -> void:
