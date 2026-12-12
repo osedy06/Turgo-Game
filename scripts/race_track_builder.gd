@@ -11,7 +11,7 @@ extends RefCounted
 
 const SAMPLE_STEP := 2.0 # metros entre muestras de la curva
 const SAMPLES_PER_SEGMENT := 8 # 16 m por segmento
-const ROAD_WIDTH := 11.0
+const ROAD_WIDTH := 10.0
 const ENTRY_WIDTH := 9.2 # ancho de la pieza de salida
 const RUNOFF_WIDTH := 3.6
 const MIN_TURN_RADIUS := 12.0
@@ -38,14 +38,14 @@ static func generate_centerline(layout: String, length_val: int, rng: RandomNumb
 	# empezando en la salida de la pieza "start" (0, 0, -14) mirando hacia -Z.
 	if layout == "circuit":
 		for attempt in range(10):
-			var jitter := lerpf(0.34, 0.12, float(attempt) / 9.0)
+			var jitter := lerpf(0.62, 0.16, float(attempt) / 9.0)
 			var pts := _circuit_control_points(length_val, rng, jitter)
 			var samples := sample_catmull(pts, false)
 			if min_turn_radius(samples) >= MIN_TURN_RADIUS:
 				return samples
 		return sample_catmull(_circuit_control_points(length_val, rng, 0.0), false)
 	for attempt in range(10):
-		var max_turn := lerpf(62.0, 30.0, float(attempt) / 9.0)
+		var max_turn := lerpf(80.0, 34.0, float(attempt) / 9.0)
 		var pts := _sprint_control_points(length_val, rng, max_turn)
 		var samples := sample_catmull(pts, false)
 		if min_turn_radius(samples) >= MIN_TURN_RADIUS:
@@ -65,12 +65,20 @@ static func _circuit_control_points(length_val: int, rng: RandomNumberGenerator,
 	var f := Vector3.ZERO
 	var ang_b := _angle_around(center, b)
 	var ang_e := _angle_around(center, e) + TAU
-	var n := 9 + int(r0 / 22.0)
+	# Radio que ondula suavemente (varias "olas" alrededor del centro): forma de frijol,
+	# horquillas y eses en vez de un óvalo. Se apaga cerca de la recta de salida/meta.
+	var n := 28
+	var k1 := float(rng.randi_range(2, 3))
+	var k2 := float(rng.randi_range(4, 6))
+	var ph1 := rng.randf_range(0.0, TAU)
+	var ph2 := rng.randf_range(0.0, TAU)
 	var pts := PackedVector3Array([a + Vector3(0, 0, 8), a, b])
-	for i in range(1, n):
+	for i in range(2, n - 1): # sin puntos pegados a las rectas (evita quiebres)
 		var t := float(i) / float(n)
 		var ang := lerpf(ang_b, ang_e, t)
-		var r := r0 * (1.0 + rng.randf_range(-jitter, jitter))
+		var env := smoothstep(0.06, 0.24, t) * smoothstep(0.06, 0.24, 1.0 - t)
+		var wave := 0.62 * sin(TAU * k1 * t + ph1) + 0.38 * sin(TAU * k2 * t + ph2)
+		var r := r0 * (1.0 + jitter * env * wave)
 		pts.append(center + Vector3(-cos(ang), 0.0, -sin(ang)) * r)
 	pts.append(e)
 	pts.append(f)
@@ -92,8 +100,8 @@ static func _sprint_control_points(length_val: int, rng: RandomNumberGenerator, 
 	var dist := 26.0
 	var side := 1.0 if rng.randf() < 0.5 else -1.0
 	while dist < target:
-		var seg := rng.randf_range(30.0, 52.0)
-		var turn := rng.randf_range(12.0, max_turn_deg) * side
+		var seg := rng.randf_range(20.0, 40.0)
+		var turn := rng.randf_range(25.0, max_turn_deg) * side
 		if rng.randf() < 0.7:
 			side = -side # alterna izquierda/derecha la mayoría de las veces (enlaces y eses)
 		heading = clampf(heading + turn, -80.0, 80.0)
@@ -268,17 +276,18 @@ static func _build_segment_mesh(p: TrackPiece, samples: PackedVector3Array, radi
 		TrackPiece._add_quad_cw(road, rr0 + down, rr1 + down, l1 + down, l0 + down, Vector3.DOWN)
 		TrackPiece._add_quad_cw(road, l0 + down, l1 + down, l1, l0, -lr0)
 		TrackPiece._add_quad_cw(road, rr0, rr1, rr1 + down, rr0 + down, lr0)
-		# Zonas de escape (un poco más bajas que el asfalto)
-		var drop := Vector3(0.0, -0.06, 0.0)
-		var ol0 := l0 - lr0 * RUNOFF_WIDTH + drop
-		var ol1 := l1 - lr1 * RUNOFF_WIDTH + drop
-		var or0 := rr0 + lr0 * RUNOFF_WIDTH + drop
-		var or1 := rr1 + lr1 * RUNOFF_WIDTH + drop
-		TrackPiece._add_quad_cw(runoff, ol0, ol1, l1 + drop, l0 + drop, Vector3.UP)
-		TrackPiece._add_quad_cw(runoff, rr0 + drop, rr1 + drop, or1, or0, Vector3.UP)
-		TrackPiece._add_quad_cw(runoff, ol0 + down, ol1 + down, ol1, ol0, -lr0)
-		TrackPiece._add_quad_cw(runoff, or0, or1, or1 + down, or0 + down, lr0)
-		TrackPiece._add_quad_cw(runoff, or0 + down, or1 + down, ol1 + down, ol0 + down, Vector3.DOWN)
+		# Zonas de escape (solo si se pidieron; en Carreras la pista es solo la pista)
+		if runoff_mat != null:
+			var drop := Vector3(0.0, -0.06, 0.0)
+			var ol0 := l0 - lr0 * RUNOFF_WIDTH + drop
+			var ol1 := l1 - lr1 * RUNOFF_WIDTH + drop
+			var or0 := rr0 + lr0 * RUNOFF_WIDTH + drop
+			var or1 := rr1 + lr1 * RUNOFF_WIDTH + drop
+			TrackPiece._add_quad_cw(runoff, ol0, ol1, l1 + drop, l0 + drop, Vector3.UP)
+			TrackPiece._add_quad_cw(runoff, rr0 + drop, rr1 + drop, or1, or0, Vector3.UP)
+			TrackPiece._add_quad_cw(runoff, ol0 + down, ol1 + down, ol1, ol0, -lr0)
+			TrackPiece._add_quad_cw(runoff, or0, or1, or1 + down, or0 + down, lr0)
+			TrackPiece._add_quad_cw(runoff, or0 + down, or1 + down, ol1 + down, ol0 + down, Vector3.DOWN)
 		# Línea central discontinua
 		if i % 4 < 2:
 			var lw := 0.16
@@ -318,20 +327,21 @@ static func _build_segment_mesh(p: TrackPiece, samples: PackedVector3Array, radi
 	road_col.shape = road_mi.mesh.create_trimesh_shape()
 	road_body.add_child(road_col)
 
-	var run_body := StaticBody3D.new()
-	run_body.collision_layer = 1
-	run_body.collision_mask = 0
-	run_body.set_meta("surface", "runoff")
-	p.add_child(run_body)
-	p._all_colliders.append(run_body)
-	var run_mi := MeshInstance3D.new()
-	run_mi.mesh = runoff.commit()
-	run_mi.material_override = runoff_mat
-	p.add_child(run_mi)
-	p._all_meshes.append(run_mi)
-	var run_col := CollisionShape3D.new()
-	run_col.shape = run_mi.mesh.create_trimesh_shape()
-	run_body.add_child(run_col)
+	if runoff_mat != null:
+		var run_body := StaticBody3D.new()
+		run_body.collision_layer = 1
+		run_body.collision_mask = 0
+		run_body.set_meta("surface", "runoff")
+		p.add_child(run_body)
+		p._all_colliders.append(run_body)
+		var run_mi := MeshInstance3D.new()
+		run_mi.mesh = runoff.commit()
+		run_mi.material_override = runoff_mat
+		p.add_child(run_mi)
+		p._all_meshes.append(run_mi)
+		var run_col := CollisionShape3D.new()
+		run_col.shape = run_mi.mesh.create_trimesh_shape()
+		run_body.add_child(run_col)
 
 	var line_mi := MeshInstance3D.new()
 	line_mi.mesh = lines.commit()
@@ -351,8 +361,8 @@ static func _build_segment_mesh(p: TrackPiece, samples: PackedVector3Array, radi
 			p.add_child(cm)
 			p._all_meshes.append(cm)
 
-	# Postes de luz en el exterior de la pista cada 3 segmentos
-	if seg_idx % 3 == 1:
+	# Postes de luz en el exterior de la pista cada 3 segmentos (solo con zonas de escape)
+	if runoff_mat != null and seg_idx % 3 == 1:
 		var mid := (s + e) / 2
 		var fm := frame_at(samples, mid)
 		var side := -1.0 if radii[mid] > 0.0 else 1.0

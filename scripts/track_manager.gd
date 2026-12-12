@@ -456,8 +456,8 @@ func generate_driving_track(layout: String, length_val: int, seed_val: int, seas
 
 	var samples := RaceTrackBuilder.generate_centerline(layout, length_val, rng)
 	RaceTrackBuilder.apply_elevation(samples, rng, 3.2 if length_val >= 24 else 2.2)
-	var runoff_mat := _runoff_material(season_id)
-	for seg in RaceTrackBuilder.build_segments(samples, is_lap_circuit, runoff_mat):
+	# Sin zonas de escape: la pista es solo la pista y salirse = caerse
+	for seg in RaceTrackBuilder.build_segments(samples, is_lap_circuit, null):
 		_pieces_root.add_child(seg)
 		placed_pieces.append(seg)
 

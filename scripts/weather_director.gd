@@ -213,7 +213,8 @@ func update_weather(delta: float, follow_pos: Vector3, racers: Array[CarControll
 		for c in racers:
 			if is_instance_valid(c):
 				c.weather_wind_force = Vector3.ZERO
-				c.weather_grip_mult = 1.0
+				# Sin clima dinámico se mantiene el agarre propio del mundo (hielo resbala, etc.)
+				c.weather_grip_mult = season_grip_mult
 		return
 
 	# Check if lead racer reached 60% progress on a long track -> activate Collapse finale!
