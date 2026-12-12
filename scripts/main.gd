@@ -82,6 +82,14 @@ var ghost: GhostRecorder = null
 var progress: ProgressManager = null
 var pause_menu: PauseMenu = null
 var _applying_net_event: bool = false
+var bot_difficulty: String = "normal" # facil / normal / dificil
+const BOT_SKILLS := {
+	"facil": [0.84, 0.81, 0.78],
+	"normal": [0.96, 0.93, 0.90],
+	"dificil": [1.01, 0.99, 0.97],
+}
+# Cuánto ajusta la IA su ritmo según la distancia al jugador (más alto = carreras más parejas)
+const BOT_RUBBER := {"facil": 1.0, "normal": 0.8, "dificil": 0.45}
 var _net_sync_accum: float = 0.0
 var _online_client_pieces_received: int = 0
 var last_random_config: Dictionary = {"length": 30, "style": "balanced", "seed": 0}
@@ -157,6 +165,7 @@ func _ready() -> void:
 	hud.room_config_changed.connect(func(cfg: Dictionary): net.update_room_config(cfg))
 	hud.back_to_menu_pressed.connect(_leave_to_menu)
 	hud.escape_pressed.connect(_on_escape_pressed)
+	hud.bot_difficulty_changed.connect(func(level: String): bot_difficulty = level)
 
 	pause_menu = PauseMenu.new()
 	pause_menu.name = "PauseMenu"
@@ -347,8 +356,11 @@ func _configure_roster() -> void:
 				c.control_type = CarController.ControlType.REMOTE
 
 		var my_car := racers[my_idx]
+		for i in range(racers.size()):
+			racers[i].set_engine_audio(i == my_idx)
 		cam.race_target = my_car
 		cam.race_targets = [my_car]
+		_apply_bot_difficulty()
 		return
 
 	var names_1p := ["Jugador 1", "Bot Azul", "Bot Amarillo", "Bot Morado"]
@@ -370,8 +382,11 @@ func _configure_roster() -> void:
 			c.control_type = CarController.ControlType.BOT
 			c.player_name = names_1p[i] if human_player_count == 1 else names_2p[i]
 
+	for c in racers:
+		c.set_engine_audio(c.is_human())
 	cam.race_target = car_p1
 	cam.race_targets = human_targets
+	_apply_bot_difficulty()
 
 
 func _physics_process(delta: float) -> void:
@@ -403,6 +418,21 @@ func _update_race_progress() -> void:
 			if wp >= c.track_wp_idx - 8:
 				c.track_wp_idx = wp
 			c.track_progress = track_manager.get_progress_ratio_for_index(c.track_wp_idx)
+
+	# "Rubber band": los bots aceleran un poco si van muy atrás del jugador y aflojan si van muy adelante.
+	var best_human_wp := -1
+	for c in racers:
+		if c.is_human() and not c.has_finished:
+			best_human_wp = maxi(best_human_wp, c.track_wp_idx)
+	var rubber_k: float = BOT_RUBBER.get(bot_difficulty, 0.8)
+	for c in racers:
+		if c.control_type != CarController.ControlType.BOT:
+			continue
+		var target := 1.0
+		if best_human_wp >= 0:
+			var gap := float(best_human_wp - c.track_wp_idx)
+			target = 1.0 + clampf(gap * 0.003, -0.08, 0.06) * rubber_k
+		c.ai_rubber = lerpf(c.ai_rubber, target, 0.02)
 
 	# Posición en vivo: primero los que ya cruzaron la meta, luego por avance en la pista.
 	var order := racers.duplicate()
@@ -521,7 +551,18 @@ func _on_net_build_piece_committed(piece_id: String) -> void:
 		_start_race_countdown()
 
 
+func _apply_bot_difficulty() -> void:
+	var skills: Array = BOT_SKILLS.get(bot_difficulty, BOT_SKILLS["normal"])
+	var k := 0
+	for c in racers:
+		c.ai_rubber = 1.0
+		if c.control_type == CarController.ControlType.BOT:
+			c.ai_skill = skills[mini(k, skills.size() - 1)]
+			k += 1
+
+
 func _launch_mode_from_config(cfg: Dictionary) -> void:
+	bot_difficulty = str(cfg.get("difficulty", bot_difficulty))
 	var sea: String = str(cfg.get("season", active_season))
 	_apply_season_theme(sea)
 	var mode_id: String = str(cfg.get("mode", "random_circuit"))
@@ -717,7 +758,7 @@ func _process(delta: float) -> void:
 			hud.update_parkour_stats(maxi(0, local_car.last_checkpoint_idx), parkour_total_checkpoints, local_car.parkour_falls, race_elapsed, progress)
 		else:
 			hud.update_top_stats(current_round, active_max_rounds, endless_mode, track_manager.get_track_piece_count(), _get_lead_score(), race_elapsed, progress)
-		hud.update_telemetry(local_car.current_speed_kmh, local_car.boost_timer > 0.0, local_car.is_drifting, local_car.drift_charge >= 0.55, local_car.is_on_ice)
+		hud.update_telemetry(local_car.current_speed_kmh, local_car.boost_timer > 0.0, local_car.is_drifting, local_car.drift_charge >= 0.55, local_car.is_on_ice, local_car.gear, local_car.manual_gearbox)
 		if active_mode == GameMode.GTA_PARKOUR:
 			hud.update_live_position(0, 0)
 		else:
@@ -740,7 +781,7 @@ func _process(delta: float) -> void:
 			if human_spot == null and is_local_2p:
 				human_spot = parking_arena.get_active_parking_spot_for(racers[1])
 		hud.update_parking_lock(human_spot)
-		hud.update_telemetry(local_car.current_speed_kmh, local_car.boost_timer > 0.0, local_car.is_drifting, local_car.drift_charge >= 0.55, local_car.is_on_ice)
+		hud.update_telemetry(local_car.current_speed_kmh, local_car.boost_timer > 0.0, local_car.is_drifting, local_car.drift_charge >= 0.55, local_car.is_on_ice, local_car.gear, local_car.manual_gearbox)
 
 		if Input.is_action_just_pressed("restart_round"):
 			_respawn_local_car()
@@ -761,7 +802,7 @@ func _process(delta: float) -> void:
 		if weather:
 			weather.update_weather(delta, local_car.global_position, racers, null, false)
 		hud.update_collapse_stats(alive_cnt, tiles_left, _get_lead_score(), collapse_elapsed)
-		hud.update_telemetry(local_car.current_speed_kmh, local_car.boost_timer > 0.0, local_car.is_drifting, local_car.drift_charge >= 0.55, local_car.is_on_ice)
+		hud.update_telemetry(local_car.current_speed_kmh, local_car.boost_timer > 0.0, local_car.is_drifting, local_car.drift_charge >= 0.55, local_car.is_on_ice, local_car.gear, local_car.manual_gearbox)
 
 
 func _respawn_local_car() -> void:
@@ -1993,33 +2034,89 @@ func _refresh_scenic_island_clearance() -> void:
 
 
 func _setup_input_map() -> void:
-	# 1P convenience (WASD + Arrows)
+	# 1 jugador: todo el teclado (WASD o flechas) + cualquier mando
 	_ensure_action("accelerate", [KEY_W, KEY_UP])
 	_ensure_action("brake", [KEY_S, KEY_DOWN])
 	_ensure_action("steer_left", [KEY_A, KEY_LEFT])
 	_ensure_action("steer_right", [KEY_D, KEY_RIGHT])
 	_ensure_action("drift", [KEY_SPACE])
+	_ensure_action("hop", [KEY_SHIFT, KEY_F])
+	_ensure_action("shift_up", [KEY_E])
+	_ensure_action("shift_down", [KEY_Q])
 
-	# Dedicated P1 (WASD + Space + Shift/F Mini-Hop)
+	# Pantalla compartida J1 (WASD + Espacio + Shift/F salto + E/Q cambios)
 	_ensure_action("p1_accelerate", [KEY_W])
 	_ensure_action("p1_brake", [KEY_S])
 	_ensure_action("p1_steer_left", [KEY_A])
 	_ensure_action("p1_steer_right", [KEY_D])
 	_ensure_action("p1_drift", [KEY_SPACE])
 	_ensure_action("p1_hop", [KEY_SHIFT, KEY_F])
+	_ensure_action("p1_shift_up", [KEY_E])
+	_ensure_action("p1_shift_down", [KEY_Q])
 
-	# Dedicated P2 (Arrows + Enter / Ctrl / Numpad 0 + M/KP1 Mini-Hop)
+	# Pantalla compartida J2 (Flechas + Enter/Ctrl/Num0 + M/Num1 salto + ./, cambios)
 	_ensure_action("p2_accelerate", [KEY_UP])
 	_ensure_action("p2_brake", [KEY_DOWN])
 	_ensure_action("p2_steer_left", [KEY_LEFT])
 	_ensure_action("p2_steer_right", [KEY_RIGHT])
 	_ensure_action("p2_drift", [KEY_ENTER, KEY_CTRL, KEY_KP_0])
 	_ensure_action("p2_hop", [KEY_M, KEY_KP_1])
+	_ensure_action("p2_shift_up", [KEY_PERIOD, KEY_KP_3])
+	_ensure_action("p2_shift_down", [KEY_COMMA, KEY_KP_2])
 
 	_ensure_action("restart_round", [KEY_R])
 	_ensure_action("pause_menu", [KEY_ESCAPE])
 	_ensure_action("cam_left", [KEY_Q])
 	_ensure_action("cam_right", [KEY_E])
+
+	# Mandos: RT acelera, LT frena, stick izquierdo/cruceta gira, RB o B derrapa, A salta,
+	# Y/X suben/bajan marcha, Select reaparece, Start pausa.
+	# Sin prefijo: cualquier mando (-1). p1_: mando 0. p2_: mando 1.
+	for entry in [["", -1], ["p1_", 0], ["p2_", 1]]:
+		var pre: String = entry[0]
+		var dev: int = entry[1]
+		_ensure_joy_axis(pre + "accelerate", dev, JOY_AXIS_TRIGGER_RIGHT, 1.0)
+		_ensure_joy_axis(pre + "brake", dev, JOY_AXIS_TRIGGER_LEFT, 1.0)
+		_ensure_joy_axis(pre + "steer_left", dev, JOY_AXIS_LEFT_X, -1.0)
+		_ensure_joy_axis(pre + "steer_right", dev, JOY_AXIS_LEFT_X, 1.0)
+		_ensure_joy_buttons(pre + "steer_left", dev, [JOY_BUTTON_DPAD_LEFT])
+		_ensure_joy_buttons(pre + "steer_right", dev, [JOY_BUTTON_DPAD_RIGHT])
+		_ensure_joy_buttons(pre + "drift", dev, [JOY_BUTTON_RIGHT_SHOULDER, JOY_BUTTON_B])
+		_ensure_joy_buttons(pre + "hop", dev, [JOY_BUTTON_A])
+		_ensure_joy_buttons(pre + "shift_up", dev, [JOY_BUTTON_Y])
+		_ensure_joy_buttons(pre + "shift_down", dev, [JOY_BUTTON_X])
+		for act in ["steer_left", "steer_right", "accelerate", "brake"]:
+			InputMap.action_set_deadzone(pre + act, 0.18)
+	_ensure_joy_buttons("restart_round", -1, [JOY_BUTTON_BACK])
+	_ensure_joy_buttons("pause_menu", -1, [JOY_BUTTON_START])
+
+
+func _ensure_joy_axis(action_name: String, device: int, axis: JoyAxis, dir: float) -> void:
+	if not InputMap.has_action(action_name):
+		InputMap.add_action(action_name)
+	for ev in InputMap.action_get_events(action_name):
+		if ev is InputEventJoypadMotion and ev.axis == axis and ev.device == device:
+			return
+	var jm := InputEventJoypadMotion.new()
+	jm.device = device
+	jm.axis = axis
+	jm.axis_value = dir
+	InputMap.action_add_event(action_name, jm)
+
+
+func _ensure_joy_buttons(action_name: String, device: int, buttons: Array[JoyButton]) -> void:
+	if not InputMap.has_action(action_name):
+		InputMap.add_action(action_name)
+	for b in buttons:
+		var exists := false
+		for ev in InputMap.action_get_events(action_name):
+			if ev is InputEventJoypadButton and ev.button_index == b and ev.device == device:
+				exists = true
+		if not exists:
+			var jb := InputEventJoypadButton.new()
+			jb.device = device
+			jb.button_index = b
+			InputMap.action_add_event(action_name, jb)
 
 
 func _ensure_action(action_name: String, keys: Array[Key]) -> void:

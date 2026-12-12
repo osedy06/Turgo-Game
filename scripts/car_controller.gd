@@ -13,6 +13,7 @@ signal fell_off(car: CarController)
 signal boosted(car: CarController)
 signal bumped(car: CarController, strength: float)
 signal drift_tier_reached(car: CarController, tier: int)
+signal gear_shifted(car: CarController, new_gear: int)
 signal checkpoint_reached(car: CarController, cp_index: int)
 
 @export var control_type: ControlType = ControlType.PLAYER_1
@@ -70,6 +71,21 @@ const STEER_RAMP_UP := 7.5 # qué tan rápido entra la dirección con teclado (p
 const STEER_RETURN := 11.0 # qué tan rápido vuelve al centro
 const HIGH_SPEED_STEER_MULT := 0.66 # giro a velocidad máxima respecto a baja velocidad
 var drift_dir: float = 0.0 # -1 / +1 fijado al iniciar el derrape
+
+# Caja de cambios (automática por defecto; manual opcional en modo Carreras)
+const GEAR_TOPS: Array[float] = [0.26, 0.44, 0.61, 0.79, 1.0] # fracción de la velocidad máxima
+const GEAR_PULL: Array[float] = [1.45, 1.2, 1.02, 0.88, 0.76] # empuje relativo de cada marcha
+const IDLE_RPM := 900.0
+const REDLINE_RPM := 7800.0
+var manual_gearbox: bool = false
+var accel_scale: float = 1.0 # el modo Carreras baja la aceleración para que importe la técnica
+var gear: int = 1
+var rpm: float = IDLE_RPM
+var throttle_input: float = 0.0
+var _shift_timer: float = 0.0
+
+# IA: multiplicador dinámico ("rubber band") que fija main.gd según la distancia al jugador
+var ai_rubber: float = 1.0
 var _drift_tier: int = 0
 
 # Bot AI state
@@ -215,6 +231,79 @@ func apply_class_stats(style: CarVisualBase.BodyStyle) -> void:
 			bump_power = 1.45
 
 
+var _engine_audio: EngineAudio = null
+
+
+func set_engine_audio(enabled: bool) -> void:
+	# Solo los carros manejados en esta PC suenan (evita 4 motores sintetizados a la vez).
+	if enabled and not is_instance_valid(_engine_audio):
+		_engine_audio = EngineAudio.new()
+		_engine_audio.name = "EngineAudio"
+		_engine_audio.car = self
+		_engine_audio.position = Vector3(0.0, 0.6, 0.6)
+		add_child(_engine_audio)
+	elif not enabled and is_instance_valid(_engine_audio):
+		_engine_audio.queue_free()
+		_engine_audio = null
+
+
+func _input_prefix() -> String:
+	if control_type == ControlType.PLAYER_2:
+		return "p2_"
+	return "" if solo_player_all_keys else "p1_"
+
+
+func gear_top_speed(g: int) -> float:
+	var top := boost_max_speed if boost_timer > 0.0 else max_speed
+	return GEAR_TOPS[clampi(g, 1, GEAR_TOPS.size()) - 1] * top * 1.02
+
+
+func is_shifting() -> bool:
+	return _shift_timer > 0.0
+
+
+func shift_gear(dir: int) -> void:
+	var ng := clampi(gear + dir, 1, GEAR_TOPS.size())
+	if ng == gear or _shift_timer > 0.0:
+		return
+	gear = ng
+	# Manual: cambio rápido. Automática: un poco más lenta (la manual bien usada gana tiempo).
+	_shift_timer = 0.09 if manual_gearbox else 0.2
+	gear_shifted.emit(self, gear)
+
+
+func _update_transmission(delta: float, fwd_speed: float, throttle: float) -> float:
+	# Devuelve el multiplicador de aceleración según marcha, RPM y si se está cambiando.
+	if _shift_timer > 0.0:
+		_shift_timer = maxf(0.0, _shift_timer - delta)
+	var spd := maxf(0.0, fwd_speed)
+	var top := gear_top_speed(gear)
+	var lower_top := gear_top_speed(gear - 1) if gear > 1 else 0.0
+	var band := clampf(spd / maxf(1.0, top), 0.0, 1.05)
+	var target_rpm := IDLE_RPM + band * (REDLINE_RPM - IDLE_RPM)
+	if absf(fwd_speed) < 0.5 and throttle > 0.05:
+		target_rpm = lerpf(IDLE_RPM, 3600.0, throttle) # acelerando parado
+	elif fwd_speed < -0.5:
+		target_rpm = IDLE_RPM + clampf(-fwd_speed / maxf(1.0, reverse_max_speed), 0.0, 1.0) * 4500.0
+	rpm = lerpf(rpm, target_rpm, clampf(delta * 14.0, 0.0, 1.0))
+
+	if not manual_gearbox:
+		if band > 0.94 and gear < GEAR_TOPS.size():
+			shift_gear(1)
+		elif gear > 1 and spd < lower_top * 0.7:
+			shift_gear(-1)
+
+	if fwd_speed < 0.0:
+		return 1.0
+	# Curva de torque: poco empuje con RPM muy bajas, máximo cerca del 75 % y cae al llegar al corte.
+	var t := clampf((rpm - IDLE_RPM) / (REDLINE_RPM - IDLE_RPM), 0.0, 1.0)
+	var torque := clampf(0.5 + 1.1 * t - 0.75 * t * t, 0.45, 1.0)
+	var mult := torque * GEAR_PULL[gear - 1] * 1.08
+	if _shift_timer > 0.0:
+		mult *= 0.15
+	return mult
+
+
 func is_human() -> bool:
 	return control_type == ControlType.PLAYER_1 or control_type == ControlType.PLAYER_2
 
@@ -230,6 +319,10 @@ func _reset_motion_state(t: Transform3D) -> void:
 	drift_dir = 0.0
 	_drift_tier = 0
 	_steer_input = 0.0
+	gear = 1
+	rpm = IDLE_RPM
+	_shift_timer = 0.0
+	throttle_input = 0.0
 	_ice_overlap_count = 0
 	is_on_ice = false
 	_knockback_timer = 0.0
@@ -477,23 +570,20 @@ func _physics_process(delta: float) -> void:
 
 	if controls_enabled and not has_finished:
 		match control_type:
-			ControlType.PLAYER_1:
-				if solo_player_all_keys:
-					throttle = Input.get_axis("brake", "accelerate")
-					steer = Input.get_axis("steer_right", "steer_left")
-					drift_held = Input.is_action_pressed("drift")
-				else:
-					throttle = Input.get_axis("p1_brake", "p1_accelerate")
-					steer = Input.get_axis("p1_steer_right", "p1_steer_left")
-					drift_held = Input.is_action_pressed("p1_drift")
-				if Input.is_action_just_pressed("p1_hop"):
+			ControlType.PLAYER_1, ControlType.PLAYER_2:
+				# Acciones: sin prefijo = 1 jugador (todo teclado + cualquier mando);
+				# "p1_"/"p2_" = pantalla compartida (cada uno su lado del teclado y su mando).
+				var pre := _input_prefix()
+				throttle = Input.get_axis(pre + "brake", pre + "accelerate")
+				steer = Input.get_axis(pre + "steer_right", pre + "steer_left")
+				drift_held = Input.is_action_pressed(pre + "drift")
+				if Input.is_action_just_pressed(pre + "hop"):
 					try_mini_hop()
-			ControlType.PLAYER_2:
-				throttle = Input.get_axis("p2_brake", "p2_accelerate")
-				steer = Input.get_axis("p2_steer_right", "p2_steer_left")
-				drift_held = Input.is_action_pressed("p2_drift")
-				if Input.is_action_just_pressed("p2_hop"):
-					try_mini_hop()
+				if manual_gearbox:
+					if Input.is_action_just_pressed(pre + "shift_up"):
+						shift_gear(1)
+					if Input.is_action_just_pressed(pre + "shift_down"):
+						shift_gear(-1)
 			ControlType.BOT:
 				var ai_in := _compute_bot_inputs(delta)
 				throttle = ai_in.x
@@ -581,12 +671,17 @@ func _physics_process(delta: float) -> void:
 		fwd_speed = horiz_vel.dot(forward)
 		lat_speed = horiz_vel.dot(right)
 
-	var skill_cap := ai_skill if control_type == ControlType.BOT else 1.0
+	var skill_cap := ai_skill * ai_rubber if control_type == ControlType.BOT else 1.0
 	var active_max := (boost_max_speed if boost_timer > 0.0 else max_speed) * skill_cap
+	throttle_input = throttle
+	var trans_mult := _update_transmission(delta, fwd_speed, throttle)
+	if manual_gearbox and fwd_speed > 0.0:
+		# Con caja manual, cada marcha tiene su velocidad máxima (corte de inyección).
+		active_max = minf(active_max, gear_top_speed(gear))
 
 	if on_floor:
 		if throttle > 0.05:
-			var accel := acceleration * (1.45 if boost_timer > 0.0 else 1.0)
+			var accel := acceleration * accel_scale * trans_mult * (1.45 if boost_timer > 0.0 else 1.0)
 			if fwd_speed < 0.0:
 				accel = brake_decel
 			fwd_speed = move_toward(fwd_speed, active_max * throttle, accel * delta)

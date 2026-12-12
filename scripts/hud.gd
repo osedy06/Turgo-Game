@@ -22,6 +22,7 @@ signal host_start_room_pressed
 signal room_config_changed(config: Dictionary)
 signal back_to_menu_pressed
 signal escape_pressed
+signal bot_difficulty_changed(level: String)
 signal option_hovered(index: int)
 signal option_committed(index: int)
 signal next_round_pressed
@@ -86,6 +87,8 @@ const THEME_DEFS: Array[Dictionary] = [
 ]
 
 var _selected_mode: String = "random_circuit"
+var _bot_difficulty: String = "normal"
+var _diff_btns: Dictionary = {} # level -> Button
 var _selected_season: String = "desierto"
 var _parkour_unlocked: Array[String] = ["desierto"]
 var _parkour_completed: Array[String] = []
@@ -409,8 +412,11 @@ func update_live_position(position: int, total: int) -> void:
 	_item_label.add_theme_color_override("font_color", col)
 
 
-func update_telemetry(speed_kmh: float, is_boost: bool, is_drift: bool, drift_ready: bool, is_ice: bool) -> void:
-	_speed_label.text = "%03d KM/H" % int(round(speed_kmh))
+func update_telemetry(speed_kmh: float, is_boost: bool, is_drift: bool, drift_ready: bool, is_ice: bool, gear: int = 0, manual: bool = false) -> void:
+	var gear_txt := ""
+	if gear > 0:
+		gear_txt = "   %s%d" % ["M" if manual else "A", gear]
+	_speed_label.text = "%03d KM/H%s" % [int(round(speed_kmh)), gear_txt]
 	if is_boost:
 		_status_label.text = "⚡ ¡TURBO ACTIVO!"
 		_status_label.add_theme_color_override("font_color", Color("#00f5d4"))
@@ -427,7 +433,7 @@ func update_telemetry(speed_kmh: float, is_boost: bool, is_drift: bool, drift_re
 		if _human_players == 2:
 			_status_label.text = "J1: WASD+Espacio · J2: Flechas+Ctrl/Enter · C: Zoom"
 		else:
-			_status_label.text = "WASD/Flechas · Espacio: Derrape · V: Vista · C/Rueda: Zoom · R: Reiniciar"
+			_status_label.text = "WASD/Flechas · Espacio: Derrape · V: Vista · C/Rueda: Zoom · R: Reaparecer · Esc: Pausa"
 		_status_label.add_theme_color_override("font_color", Color("#cbd5e1"))
 
 
@@ -576,6 +582,14 @@ func show_parking_competition_result(winner_name: String, podium_text: String, c
 	_modal_btn_secondary.visible = true
 
 
+func _set_bot_difficulty(level: String) -> void:
+	_bot_difficulty = level
+	var cols := {"facil": Color("#4ade80"), "normal": Color("#38bdf8"), "dificil": Color("#f43f5e")}
+	for k in _diff_btns.keys():
+		(_diff_btns[k] as Button).add_theme_stylebox_override("normal", _toggle_style(str(k) == level, cols.get(k, Color.WHITE)))
+	bot_difficulty_changed.emit(level)
+
+
 func _set_human_players(count: int) -> void:
 	_human_players = count
 	if _btn_1p and _btn_2p:
@@ -583,9 +597,9 @@ func _set_human_players(count: int) -> void:
 		_btn_2p.add_theme_stylebox_override("normal", _toggle_style(count == 2, Color("#f97316")))
 	if _ctrl_lbl:
 		if count == 2:
-			_ctrl_lbl.text = "J1 (Rojo): WASD + Espacio (Derrape)   •   J2 (Azul): Flechas + Enter/Ctrl (Derrape)\nC / Rueda: Zoom   •   Esc: Menú"
+			_ctrl_lbl.text = "J1 (Rojo): WASD + Espacio (Derrape) o Mando 1   •   J2 (Azul): Flechas + Enter/Ctrl (Derrape) o Mando 2\nC / Rueda: Zoom   •   Esc / Start: Pausa"
 		else:
-			_ctrl_lbl.text = "J1 (Rojo): WASD o Flechas + Espacio (Derrape)   •   Compites contra 3 Bots IA\nC / Rueda: Zoom   •   R: Reaparecer   •   Esc: Menú"
+			_ctrl_lbl.text = "J1 (Rojo): WASD o Flechas + Espacio (Derrape) o Mando (RT/LT, stick, RB derrape, A salto)\nC / Rueda: Zoom   •   R / Select: Reaparecer   •   Esc / Start: Pausa"
 	player_count_changed.emit(count)
 
 
@@ -1294,6 +1308,25 @@ func _build_hub_modes_view(parent: Control) -> void:
 	_btn_2p.add_theme_color_override("font_color", Color.WHITE)
 	_btn_2p.pressed.connect(func(): _set_human_players(2))
 	players_row.add_child(_btn_2p)
+
+	# 4B. Dificultad de los bots
+	var diff_row := HBoxContainer.new()
+	diff_row.add_theme_constant_override("separation", 8)
+	right_vb.add_child(diff_row)
+	diff_row.add_child(_make_label("🤖 Bots:", 13, Color("#e2e8f0")))
+	_diff_btns.clear()
+	for d in [{"id": "facil", "label": "Fácil"}, {"id": "normal", "label": "Normal"}, {"id": "dificil", "label": "Difícil"}]:
+		var did: String = d["id"]
+		var db := Button.new()
+		db.text = d["label"]
+		db.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		db.custom_minimum_size = Vector2(0, 32)
+		db.add_theme_font_size_override("font_size", 13)
+		db.add_theme_color_override("font_color", Color.WHITE)
+		db.pressed.connect(func(): _set_bot_difficulty(did))
+		diff_row.add_child(db)
+		_diff_btns[did] = db
+	_set_bot_difficulty(_bot_difficulty)
 
 	# 5. Fiery Giant Hero Launch CTA Button ("▶ ¡ARRANCAR!")
 	var play_btn := Button.new()
