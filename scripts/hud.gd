@@ -98,7 +98,7 @@ var _rand_tracks: int = 3
 var _rand_style: String = "circuit"
 var _rand_gearbox: String = "auto"
 var _gear_btns: Dictionary = {}
-var _park_style: String = "own" # "own" = cada quien su serie de puestos · "chaos" = todos contra todos
+var _park_count: int = 5 # puestos que cada jugador debe completar
 var _park_btns: Dictionary = {}
 var _parking_opts_box: PanelContainer
 var _pk_route: String = "climb" # "climb" = Ascenso mortal · "marathon" = Maratón 30 CP
@@ -390,7 +390,7 @@ func update_collapse_stats(alive_count: int, tiles_left: int, lead_score: int, e
 
 
 func update_parking_stats(claimed: int, total_spots: int, lead_score: int, time_left: float, own_mode: bool = false) -> void:
-	_round_label.text = "🅿️ PARQUEO · MI PUESTO" if own_mode else "FASE 1: PARQUEO CAÓTICO (4 AUTOS)"
+	_round_label.text = "🅿️ PARQUEO DE RETOS" if own_mode else "FASE 1: PARQUEO CAÓTICO (4 AUTOS)"
 	_pieces_label.text = ("TUS PUESTOS: %d / %d" if own_mode else "OCUPADOS: %d / %d") % [claimed, total_spots]
 	_score_label.text = "LÍDER: %d pts" % lead_score
 	_timer_label.text = "⏱ %.1fs" % maxf(0.0, time_left)
@@ -406,6 +406,10 @@ func update_parking_lock(active_spot: ParkingSpot) -> void:
 	if active_spot.is_contested:
 		_park_label.text = "⚔️ %s — ¡EN DISPUTA! ¡Empuja fuera al rival!" % active_spot.spot_name.to_upper()
 		_park_label.add_theme_color_override("font_color", Color("#ef4444"))
+		_park_bar.value = active_spot.park_progress * 100.0
+	elif active_spot.is_misaligned:
+		_park_label.text = "🅿️ %s — ¡MÉTETE DERECHO EN LA BAHÍA!" % active_spot.spot_name.to_upper()
+		_park_label.add_theme_color_override("font_color", Color("#facc15"))
 		_park_bar.value = active_spot.park_progress * 100.0
 	elif active_spot.is_too_fast:
 		_park_label.text = "🅿️ %s — ¡FRENA PARA ESTACIONAR!" % active_spot.spot_name.to_upper()
@@ -1153,8 +1157,8 @@ func _build_hub_modes_view(parent: Control) -> void:
 		},
 		{
 			"id": "parking_chaos",
-			"title": "PARQUEO\nCAÓTICO",
-			"sub": "Precisión • Derrape • Caos",
+			"title": "PARQUEO\nDE RETOS",
+			"sub": "Saltos • Escondites • Precisión",
 			"img": "res://assets/ui/card_parqueo.jpg",
 			"color": Color("#fb7185"),
 		},
@@ -1344,17 +1348,17 @@ func _build_hub_modes_view(parent: Control) -> void:
 	var pa_row := HBoxContainer.new()
 	pa_row.add_theme_constant_override("separation", 8)
 	_parking_opts_box.add_child(pa_row)
-	pa_row.add_child(_make_label("🅿️ Tipo:", 13, Color("#a5f3fc")))
+	pa_row.add_child(_make_label("🅿️ Puestos:", 13, Color("#a5f3fc")))
 	_park_btns.clear()
-	for pd in [{"id": "own", "label": "Mi puesto (cada quien el suyo)"}, {"id": "chaos", "label": "Caótico (todos contra todos)"}]:
-		var pid: String = pd["id"]
+	for pd in [{"id": 5, "label": "5 puestos"}, {"id": 10, "label": "10 puestos"}]:
+		var pid: int = pd["id"]
 		var pb := Button.new()
 		pb.text = pd["label"]
 		pb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		pb.custom_minimum_size = Vector2(80, 32)
 		pb.add_theme_font_size_override("font_size", 13)
 		pb.add_theme_color_override("font_color", Color.WHITE)
-		pb.pressed.connect(func(): _set_parking_style(pid))
+		pb.pressed.connect(func(): _set_parking_count(pid))
 		pa_row.add_child(pb)
 		_park_btns[pid] = pb
 
@@ -1442,7 +1446,7 @@ func _build_hub_modes_view(parent: Control) -> void:
 	_set_random_style("circuit")
 	_set_gearbox("auto")
 	_set_parkour_route("climb")
-	_set_parking_style("own")
+	_set_parking_count(5)
 	_set_selected_season("desierto")
 
 
@@ -1758,7 +1762,7 @@ func _refresh_summary_labels() -> void:
 				var route_txt := "ASCENSO MORTAL" if _pk_route == "climb" else "MARATÓN 30 CP"
 				_summary_mode_lbl.text = "🎢 PARKOUR · %s · %d / %d MUNDOS" % [route_txt, done_cnt, ProgressManager.PARKOUR_CAMPAIGN.size()]
 			"parking_chaos":
-				_summary_mode_lbl.text = "🅿️ PARQUEO: MI PUESTO (3 POR JUGADOR)" if _park_style == "own" else "🅿️ PARQUEO: CAÓTICO (8 ZONAS)"
+				_summary_mode_lbl.text = "🅿️ PARQUEO DE RETOS · %d PUESTOS POR JUGADOR" % _park_count
 			_:
 				var len_txt: String = {16: "CORTA", 24: "MEDIA", 34: "LARGA"}.get(_rand_length, "MEDIA")
 				if _rand_style == "circuit":
@@ -1837,19 +1841,17 @@ func _set_random_style(sid: String) -> void:
 	_refresh_summary_labels()
 
 
-func _set_parking_style(pid: String) -> void:
-	_park_style = pid
+func _set_parking_count(pid: int) -> void:
+	_park_count = pid
 	for k in _park_btns.keys():
-		(_park_btns[k] as Button).add_theme_stylebox_override("normal", _toggle_style(str(k) == pid, Color("#22d3ee")))
+		(_park_btns[k] as Button).add_theme_stylebox_override("normal", _toggle_style(int(k) == pid, Color("#22d3ee")))
 	if _mode_hint_lbl and _selected_mode == "parking_chaos":
 		_mode_hint_lbl.text = _parking_hint()
 	_refresh_summary_labels()
 
 
 func _parking_hint() -> String:
-	if _park_style == "own":
-		return "🅿️ Cada quien tiene su carril y sus 3 puestos (bahía, diagonal, garaje). Entra derecho y frena: gana quien termine primero."
-	return "🅿️ Parqueo Caótico: arena abierta de 4 autos · Frena en parqueos libres y disputa con puro volante."
+	return "🅿️ Todos deben estacionar en TODOS los puestos (techo, isla con salto, puente, escalón, laberinto…). Entra derecho y frena: gana quien termine primero."
 
 
 func _set_parkour_route(rid: String) -> void:
@@ -1911,7 +1913,7 @@ func _on_launch_local_pressed() -> void:
 		"style": _rand_style,
 		"gearbox": _rand_gearbox,
 		"route": _pk_route,
-		"park_style": _park_style,
+		"park_count": _park_count,
 		"season": _selected_season,
 		"seed": seed_val,
 	}

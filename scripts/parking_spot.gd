@@ -18,6 +18,13 @@ var active: bool = true
 var strict: bool = false
 var tint: Color = Color(0, 0, 0, 0)
 var sequence_idx: int = 0
+# Modo "todos a todos los puestos": cada carro debe estacionar aquí una vez.
+# El puesto no se cierra para nadie; se marca como hecho para cada carro por separado.
+var multi: bool = false
+var done_cars: Array[CarController] = []
+var viewer: CarController = null # carro cuya vista decide el color (jugador local)
+var _multi_progress: Dictionary = {}
+var is_misaligned: bool = false
 
 var claimed: bool = false
 var claimed_by: CarController = null
@@ -65,6 +72,10 @@ func has_car(car: CarController) -> bool:
 
 func _process(delta: float) -> void:
 	_time += delta
+
+	if multi:
+		_process_multi(delta)
+		return
 
 	if is_instance_valid(_beacon) and not claimed and active:
 		_beacon.visible = true
@@ -120,6 +131,48 @@ func _process(delta: float) -> void:
 				_set_border_mat(_mat_free)
 
 
+func _process_multi(delta: float) -> void:
+	var viewer_done := is_instance_valid(viewer) and done_cars.has(viewer)
+	if is_instance_valid(_beacon):
+		_beacon.visible = not viewer_done
+		_beacon.position.y = 2.6 + sin(_time * 3.4) * 0.45
+		_beacon.rotation.y += delta * 1.8
+	var locking := false
+	is_contested = false
+	is_too_fast = false
+	is_misaligned = false
+	for c in cars_inside:
+		if not is_instance_valid(c) or c.has_fallen or done_cars.has(c):
+			continue
+		var speed := Vector2(c.velocity.x, c.velocity.z).length()
+		var prog: float = _multi_progress.get(c, 0.0)
+		var aligned := is_well_parked(c)
+		if speed <= max_park_speed and c.is_on_floor() and aligned:
+			prog = minf(1.0, prog + delta / hold_duration)
+			if c == viewer:
+				locking = true
+		else:
+			if c == viewer:
+				is_too_fast = speed > max_park_speed
+				is_misaligned = not is_too_fast and not aligned
+			prog = maxf(0.0, prog - delta * 1.4)
+		_multi_progress[c] = prog
+		if prog >= 1.0:
+			done_cars.append(c)
+			_multi_progress.erase(c)
+			if c == viewer:
+				_apply_winner_color(c.car_color)
+			_refresh_visual_state()
+			spot_claimed.emit(self, c)
+	park_progress = float(_multi_progress.get(viewer, 0.0)) if is_instance_valid(viewer) else 0.0
+	if not viewer_done:
+		_set_border_mat(_mat_locking if locking else _mat_free)
+
+
+func progress_for(car: CarController) -> float:
+	return float(_multi_progress.get(car, 0.0))
+
+
 func is_well_parked(car: CarController) -> bool:
 	# Centro del carro dentro de la bahía (con un pequeño margen) y alineado con ella
 	# (de frente o de reversa).
@@ -143,6 +196,8 @@ func _on_body_entered(body: Node3D) -> void:
 		return
 	if owner_car != null and body != owner_car:
 		return
+	if multi and body is CarController and done_cars.has(body):
+		return
 	if body is CarController and not cars_inside.has(body):
 		cars_inside.append(body)
 
@@ -164,7 +219,7 @@ func _apply_winner_color(col: Color) -> void:
 func _refresh_visual_state() -> void:
 	if not _mat_free:
 		return
-	if claimed:
+	if claimed or (multi and is_instance_valid(viewer) and done_cars.has(viewer)):
 		_set_border_mat(_mat_claimed)
 		if is_instance_valid(_floor_mesh):
 			_floor_mesh.material_override = _mat_floor_claimed

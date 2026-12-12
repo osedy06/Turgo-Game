@@ -27,7 +27,8 @@ enum GameState {
 const CAR_SCENE: PackedScene = preload("res://scenes/car.tscn")
 const MAX_ROUNDS := 5
 const PARKING_START_TIME := 68.0
-const PARKING_OWN_TIME := 150.0
+const PARKING_TIME_BASE := 70.0
+const PARKING_TIME_PER_SPOT := 26.0
 const PARKING_OWN_POINTS: Array[int] = [150, 100, 60, 30]
 const PARKING_OWN_PARTIAL_PTS := 20 # por puesto, si se acaba el tiempo sin terminar
 const FINISH_POINTS: Array[int] = [150, 100, 60, 30]
@@ -107,7 +108,7 @@ var _last_record_line: String = ""
 var cup_active: bool = false
 var cup_act: int = 1
 var parkour_total_checkpoints: int = 0
-var parking_style: String = "own" # "own" = Mi puesto (cada quien su serie) · "chaos" = Caótico
+var parking_count: int = 5 # cuántos puestos debe completar cada jugador (5 o 10)
 var parking_finish_order: Array[CarController] = []
 var parkour_route: String = "climb" # "climb" = Ascenso mortal · "marathon" = Maratón de 30 CP
 var collapse_elapsed: float = 0.0
@@ -596,7 +597,7 @@ func _launch_mode_from_config(cfg: Dictionary) -> void:
 			_start_quick_race_mode()
 		"parking_chaos":
 			cup_active = false
-			parking_style = str(cfg.get("park_style", parking_style))
+			parking_count = int(cfg.get("park_count", parking_count))
 			_start_parking_chaos_mode(true)
 		"gta_parkour":
 			cup_active = false
@@ -1488,11 +1489,9 @@ func _start_parking_chaos_mode(reset_scores_flag: bool = true) -> void:
 	parking_arena.name = "ParkingArena"
 	parking_arena.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF # anima balizas/flecha en _process
 	add_child(parking_arena)
-	if parking_style == "own":
-		parking_arena.build_own_spots(racers)
-		parking_time_left = PARKING_OWN_TIME
-	else:
-		parking_arena.build_stage_1()
+	parking_arena.build_challenge_lot(racers, parking_count)
+	parking_arena.set_viewer(_get_local_car())
+	parking_time_left = PARKING_TIME_BASE + PARKING_TIME_PER_SPOT * float(parking_count)
 	parking_arena.set_guide_target(_get_local_car())
 	parking_arena.spot_claimed.connect(_on_parking_spot_claimed)
 	_refresh_scenic_island_clearance()
@@ -1503,6 +1502,7 @@ func _start_parking_chaos_mode(reset_scores_flag: bool = true) -> void:
 	for c in racers:
 		c.ai_mode = "parking"
 		c.ai_parking_arena = parking_arena
+		c.ai_hop_points = parking_arena._hop_points.duplicate()
 		c.ai_target_spot = null
 
 	var is_local_2p_cam := (human_player_count == 2 and (net == null or not net.is_online))
@@ -1547,7 +1547,7 @@ func _on_own_spot_parked(spot: ParkingSpot, winner: CarController) -> void:
 		cam.add_shake(0.32)
 	if done < per:
 		if winner.is_human():
-			hud.show_toast("🅿️ ¡Bien estacionado! %s · Sigue: puesto %d de %d" % [spot.spot_name, done + 1, per], winner.car_color.lightened(0.2))
+			hud.show_toast("🅿️ ¡Bien estacionado en %s! Llevas %d de %d" % [spot.spot_name, done, per], winner.car_color.lightened(0.2))
 	elif not parking_finish_order.has(winner):
 		parking_finish_order.append(winner)
 		var pos := parking_finish_order.size()
@@ -1574,6 +1574,9 @@ func _finish_parking_competition() -> void:
 
 	var claimed := parking_arena.get_claimed_count() if is_instance_valid(parking_arena) else 0
 	var total := parking_arena.spots.size() if is_instance_valid(parking_arena) else 8
+	if is_instance_valid(parking_arena) and parking_arena.own_spots:
+		claimed = parking_arena.get_done_count(_get_local_car())
+		total = parking_arena.spots_per_player
 	var sorted := _get_sorted_racers()
 	if cup_active and cup_act == 2:
 		hud.show_cup_act_result(2, "💥 Acto 3 FINAL: Isla en Colapso (¡El último en pie!)", "Parqueos ocupados: %d / %d\n\n--- TABLA ACUMULADA ---\n%s" % [claimed, total, _format_podium_text()])

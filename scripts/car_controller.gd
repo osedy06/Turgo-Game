@@ -104,9 +104,8 @@ var ai_waypoint_idx: int = 0
 var ai_parking_arena: ParkingArena = null
 var ai_target_spot: ParkingSpot = null
 # Modo "Mi puesto": salir hacia adelante del puesto anterior, luego punto de entrada, luego el puesto
-var _ai_park_exit: Vector3 = Vector3.ZERO
-var _ai_park_has_exit: bool = false
-var _ai_park_approached: bool = false
+var _ai_route: Array = [] # puntos {p, v} hasta el puesto (parqueo de retos)
+var _ai_route_idx: int = 0
 var _ai_park_wait: float = 0.0
 var ai_lane_offset: float = 0.0
 var ai_skill: float = 1.0
@@ -378,8 +377,8 @@ func reset_to_transform(t: Transform3D) -> void:
 	parkour_falls = 0
 	ai_waypoint_idx = 0
 	ai_target_spot = null
-	_ai_park_has_exit = false
-	_ai_park_approached = false
+	_ai_route = []
+	_ai_route_idx = 0
 	_ai_park_wait = 0.0
 	track_wp_idx = 0
 	track_progress = 0.0
@@ -882,20 +881,7 @@ func _compute_bot_inputs(delta: float) -> Vector3:
 			else:
 				break
 
-		# Escalones del parkour: saltar justo antes del borde
-		if not ai_hop_points.is_empty() and _hop_cooldown <= 0.0 and is_on_floor() and speed > 6.0:
-			var fwd_h := -global_transform.basis.z
-			fwd_h.y = 0.0
-			fwd_h = fwd_h.normalized()
-			for hp in ai_hop_points:
-				var to_h := hp - global_position
-				if absf(to_h.y) > 3.0:
-					continue
-				to_h.y = 0.0
-				var dist_h := to_h.length()
-				if dist_h < 6.2 and dist_h > 2.4 and to_h.normalized().dot(fwd_h) > 0.8:
-					try_mini_hop()
-					break
+		_ai_try_hops(speed)
 		var look_idx := mini(ai_waypoint_idx + 1, ai_waypoints.size() - 1)
 		target_pos = ai_waypoints[ai_waypoint_idx].lerp(ai_waypoints[look_idx], 0.45)
 		# Small lane offset except near narrow/jump sections
@@ -912,33 +898,31 @@ func _compute_bot_inputs(delta: float) -> Vector3:
 		var nxt := ai_parking_arena.get_next_spot_for(self)
 		if nxt != ai_target_spot:
 			if is_instance_valid(ai_target_spot):
-				# Acaba de estacionar: primero sale hacia adelante de ese puesto
-				_ai_park_exit = ai_target_spot.global_position - ai_target_spot.global_transform.basis.z * 6.5
-				_ai_park_has_exit = true
 				# Pausa "humana" entre maniobras: más larga cuanto menos hábil es el bot
 				_ai_park_wait = clampf((1.05 - ai_skill) * 45.0, 1.5, 11.0)
-			_ai_park_approached = false
+			_ai_route = ai_parking_arena.get_bot_route(self, ai_target_spot, nxt)
+			_ai_route_idx = 0
 			ai_target_spot = nxt
 		if _ai_park_wait > 0.0:
 			_ai_park_wait -= delta
 		if nxt == null or _ai_park_wait > 0.0:
 			want_stop = true
 			target_pos = global_position
+		elif _ai_route_idx < _ai_route.size():
+			var rp: Vector3 = _ai_route[_ai_route_idx]["p"]
+			target_pos = rp
+			var hd := Vector2(rp.x - global_position.x, rp.z - global_position.z).length()
+			if rp.y - global_position.y > 2.2 and hd < 7.0 and is_on_floor():
+				# Se cayó (salto fallido): volver a empezar la entrada a este sitio
+				_ai_route = ai_parking_arena.get_bot_route(self, null, nxt)
+				_ai_route_idx = 0
+			elif hd < 3.2:
+				_ai_route_idx += 1
 		else:
-			var spot_pos := nxt.global_position
-			var approach := spot_pos + nxt.global_transform.basis.z * 7.0
-			if _ai_park_has_exit:
-				target_pos = _ai_park_exit
-				if Vector2(_ai_park_exit.x - global_position.x, _ai_park_exit.z - global_position.z).length() < 3.0:
-					_ai_park_has_exit = false
-			elif not _ai_park_approached:
-				target_pos = approach
-				if Vector2(approach.x - global_position.x, approach.z - global_position.z).length() < 2.6:
-					_ai_park_approached = true
-			else:
-				target_pos = spot_pos - nxt.global_transform.basis.z * 0.6
-				if nxt.is_well_parked(self):
-					want_stop = true
+			target_pos = nxt.global_position - nxt.global_transform.basis.z * 0.6
+			if nxt.is_well_parked(self):
+				want_stop = true
+		_ai_try_hops(speed)
 
 	elif ai_mode == "parking":
 		if is_instance_valid(ai_parking_arena):
@@ -1026,12 +1010,16 @@ func _compute_bot_inputs(delta: float) -> Vector3:
 	var throttle_val := 1.0
 	var drift_flag := 0.0
 	if ai_mode == "parking" and is_instance_valid(ai_parking_arena) and ai_parking_arena.own_spots and is_instance_valid(ai_target_spot):
-		# Acercarse despacio: la velocidad deseada baja con la distancia al punto actual
-		var d_tgt := Vector2(target_pos.x - global_position.x, target_pos.z - global_position.z).length()
-		var want_v := 14.0 if (_ai_park_has_exit or not _ai_park_approached) else clampf(d_tgt * 0.9, 1.6, 6.0)
-		if not _ai_park_has_exit and not _ai_park_approached:
-			want_v = clampf(d_tgt * 1.2, 4.0, 14.0)
-		throttle_val = 1.0 if speed < want_v else (-0.6 if speed > want_v + 2.0 else 0.0)
+		# Velocidad deseada: la del punto de ruta actual; al final, despacio hacia el puesto
+		var want_v := 14.0
+		if _ai_route_idx < _ai_route.size():
+			want_v = float(_ai_route[_ai_route_idx]["v"])
+		else:
+			var d_tgt := Vector2(target_pos.x - global_position.x, target_pos.z - global_position.z).length()
+			want_v = clampf(d_tgt * 0.9, 1.6, 7.0)
+		throttle_val = 1.0 if speed < want_v else (-0.7 if speed > want_v + 2.0 else 0.0)
+		if dot_fwd < 0.3 and speed > 6.0:
+			throttle_val = -0.5
 	elif ai_mode == "parking" and is_instance_valid(ai_target_spot):
 		var d_spot := Vector2(ai_target_spot.global_position.x - global_position.x, ai_target_spot.global_position.z - global_position.z).length()
 		if d_spot < 8.0:
@@ -1041,6 +1029,24 @@ func _compute_bot_inputs(delta: float) -> Vector3:
 		drift_flag = 1.0
 
 	return Vector3(throttle_val, steer_val, drift_flag)
+
+
+func _ai_try_hops(speed: float) -> void:
+	# Escalones: saltar (mini-salto) justo antes del borde
+	if ai_hop_points.is_empty() or _hop_cooldown > 0.0 or not is_on_floor() or speed < 6.0:
+		return
+	var fwd_h := -global_transform.basis.z
+	fwd_h.y = 0.0
+	fwd_h = fwd_h.normalized()
+	for hp in ai_hop_points:
+		var to_h := hp - global_position
+		if absf(to_h.y) > 3.0:
+			continue
+		to_h.y = 0.0
+		var dist_h := to_h.length()
+		if dist_h < 6.2 and dist_h > 2.4 and to_h.normalized().dot(fwd_h) > 0.8:
+			try_mini_hop()
+			return
 
 
 func _wing_id(p: Vector3) -> int:
