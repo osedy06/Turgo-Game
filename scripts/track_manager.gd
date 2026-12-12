@@ -553,6 +553,54 @@ func get_spawn_transforms() -> Array[Transform3D]:
 	]
 
 
+func get_nearest_piece_index_near(world_pos: Vector3, center_idx: int, back: int = 1, ahead: int = 3, max_dist: float = 14.0) -> int:
+	# Búsqueda acotada alrededor de la pieza actual (barata para llamar cada frame).
+	# Devuelve -1 si ninguna pieza de la ventana está suficientemente cerca.
+	if placed_pieces.is_empty():
+		return -1
+	var lo := clampi(center_idx - back, 0, placed_pieces.size() - 1)
+	var hi := clampi(center_idx + ahead, 0, placed_pieces.size() - 1)
+	var best_idx := -1
+	var best_dist := max_dist * max_dist
+	for i in range(lo, hi + 1):
+		for wp in placed_pieces[i].get_world_waypoints():
+			var d := world_pos.distance_squared_to(wp)
+			if d < best_dist:
+				best_dist = d
+				best_idx = i
+	return best_idx
+
+
+func get_progress_index(world_pos: Vector3, hint_idx: int) -> int:
+	# Índice del waypoint global más cercano, buscando primero cerca del último conocido.
+	var n := all_world_waypoints.size()
+	if n == 0:
+		return 0
+	var lo := clampi(hint_idx - 6, 0, n - 1)
+	var hi := clampi(hint_idx + 24, 0, n - 1)
+	var best_idx := hint_idx
+	var best_dist := INF
+	for i in range(lo, hi + 1):
+		var d := world_pos.distance_squared_to(all_world_waypoints[i])
+		if d < best_dist:
+			best_dist = d
+			best_idx = i
+	if best_dist > 18.0 * 18.0:
+		# Lejos de la ventana (portal, respawn, atajo): búsqueda completa.
+		for i in range(n):
+			var d := world_pos.distance_squared_to(all_world_waypoints[i])
+			if d < best_dist:
+				best_dist = d
+				best_idx = i
+	return clampi(best_idx, 0, n - 1)
+
+
+func get_progress_ratio_for_index(wp_idx: int) -> float:
+	if all_world_waypoints.size() < 2:
+		return 0.0
+	return clampf(float(wp_idx) / float(all_world_waypoints.size() - 1), 0.0, 1.0)
+
+
 func get_nearest_piece_index(world_pos: Vector3) -> int:
 	if placed_pieces.is_empty():
 		return 0

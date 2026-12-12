@@ -27,6 +27,13 @@ var _title_angle: float = 0.35
 
 func _ready() -> void:
 	fov = 43.0
+	# La cámara se mueve en _process (cada fotograma): no debe interpolarse ella misma,
+	# pero sí lee la posición interpolada del carro para seguirlo sin tirones.
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+
+
+static func _smooth_xf(n: Node3D) -> Transform3D:
+	return n.get_global_transform_interpolated()
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -111,7 +118,7 @@ func _process(delta: float) -> void:
 				var avg_vel := Vector3.ZERO
 				var any_boost := false
 				for t in alive_targets:
-					center += t.global_position
+					center += _smooth_xf(t).origin
 					avg_vel += Vector3(t.velocity.x, 0.0, t.velocity.z)
 					if t.boost_timer > 0.0:
 						any_boost = true
@@ -120,7 +127,7 @@ func _process(delta: float) -> void:
 
 				var max_spread := 0.0
 				for t in alive_targets:
-					max_spread = maxf(max_spread, center.distance_to(t.global_position))
+					max_spread = maxf(max_spread, center.distance_to(_smooth_xf(t).origin))
 
 				var look_ahead := avg_vel * 0.24
 				if look_ahead.length() > 7.5:
@@ -137,7 +144,8 @@ func _process(delta: float) -> void:
 			# Iconic GTA V 3rd-Person Behind-the-Car Stunt Chase Camera!
 			if is_instance_valid(race_target):
 				var car := race_target
-				var fwd := -car.global_transform.basis.z
+				var car_xf := _smooth_xf(car)
+				var fwd := -car_xf.basis.z
 				if car._loop_active:
 					# Pull back to cinematic side-rear angle during 360° loops so you see the full vertical loop!
 					fwd = -car._loop_piece.global_transform.basis.z if is_instance_valid(car._loop_piece) else Vector3.FORWARD
@@ -151,8 +159,8 @@ func _process(delta: float) -> void:
 				var dist_back: float = 10.6 * chase_scale
 				var height_up: float = 4.4 * chase_scale
 				var side_off := right * (5.5 if car._loop_active else 0.0)
-				target_pos = car.global_position - fwd * dist_back + Vector3(0.0, height_up, 0.0) + side_off
-				desired_look = car.global_position + fwd * 6.8 + Vector3(0.0, 1.35, 0.0)
+				target_pos = car_xf.origin - fwd * dist_back + Vector3(0.0, height_up, 0.0) + side_off
+				desired_look = car_xf.origin + fwd * 6.8 + Vector3(0.0, 1.35, 0.0)
 				target_fov = 64.0 if (car.boost_timer > 0.0 or car._loop_active) else 56.0
 
 	var pos_smooth := 1.0 - exp(-7.0 * delta)

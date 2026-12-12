@@ -49,6 +49,7 @@ func setup(world_env: WorldEnvironment, sun_light: DirectionalLight3D, parent_3d
 
 	_fx_anchor = Node3D.new()
 	_fx_anchor.name = "WeatherFXAnchor"
+	_fx_anchor.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF # sigue a la cámara en _process
 	parent_3d.add_child(_fx_anchor)
 
 	_setup_rain_fx()
@@ -220,7 +221,7 @@ func update_weather(delta: float, follow_pos: Vector3, racers: Array[CarControll
 		var max_prog := 0.0
 		for c in racers:
 			if is_instance_valid(c) and not c.has_fallen:
-				max_prog = maxf(max_prog, track_manager.get_progress_ratio(c.global_position))
+				max_prog = maxf(max_prog, c.track_progress)
 		if max_prog >= 0.58:
 			_collapse_triggered = true
 			_next_collapse_idx = 0

@@ -21,6 +21,7 @@ signal toggle_ready_pressed
 signal host_start_room_pressed
 signal room_config_changed(config: Dictionary)
 signal back_to_menu_pressed
+signal escape_pressed
 signal option_hovered(index: int)
 signal option_committed(index: int)
 signal next_round_pressed
@@ -167,7 +168,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 
 	if event.keycode == KEY_ESCAPE and not _title_overlay.visible:
-		back_to_menu_pressed.emit()
+		# main.gd decide: en partida abre la pausa, en menús vuelve al inicio.
+		escape_pressed.emit()
 		return
 
 	if _build_panel.visible:
@@ -396,25 +398,15 @@ func update_parking_lock(active_spot: ParkingSpot) -> void:
 		_park_bar.value = active_spot.park_progress * 100.0
 
 
-func update_item_hud(p1_item: String, p2_item: String = "", two_players: bool = false) -> void:
-	var txt := "J1: %s" % _format_item_name(p1_item, "F")
-	if two_players:
-		txt += "\nJ2: %s" % _format_item_name(p2_item, "M")
-	_item_label.text = txt
-	var has_any := p1_item != "" or (two_players and p2_item != "")
-	_item_label.add_theme_color_override("font_color", Color("#ffd166") if has_any else Color("#94a3b8"))
-
-
-func _format_item_name(item_id: String, key_hint: String) -> String:
-	match item_id:
-		"nitro":
-			return "⚡ NITRO TURBO [%s]" % key_hint
-		"shockwave":
-			return "💥 ONDA DE CHOQUE [%s]" % key_hint
-		"shield":
-			return "🛡️ ESCUDO NEÓN [%s]" % key_hint
-		_:
-			return "Sin ítem (recoge cubos ?)"
+func update_live_position(position: int, total: int) -> void:
+	# Posición en vivo durante la carrera (1° … N°). position <= 0 oculta el panel.
+	if position <= 0 or total <= 1:
+		_item_panel.visible = false
+		return
+	_item_panel.visible = true
+	_item_label.text = "POSICIÓN  %d° / %d" % [position, total]
+	var col := Color("#ffd166") if position == 1 else (Color("#e2e8f0") if position <= 2 else Color("#94a3b8"))
+	_item_label.add_theme_color_override("font_color", col)
 
 
 func update_telemetry(speed_kmh: float, is_boost: bool, is_drift: bool, drift_ready: bool, is_ice: bool) -> void:
@@ -833,17 +825,17 @@ func _build_ui() -> void:
 	race_vbox.add_child(_speed_label)
 	race_vbox.add_child(_status_label)
 
-	# 4B. Held Power-Up Item Pill (Bottom-Left)
+	# 4B. Live race position pill (Bottom-Left)
 	_item_panel = _make_pill(Color(0.06, 0.09, 0.16, 0.88), Color("#a855f7"), 2)
 	_item_panel.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	_item_panel.offset_left = 18
-	_item_panel.offset_right = 340
+	_item_panel.offset_right = 270
 	_item_panel.offset_top = -84
 	_item_panel.offset_bottom = -18
 	_item_panel.visible = false
 	add_child(_item_panel)
 
-	_item_label = _make_label("J1: Sin ítem (recoge cubos ?)", 15, Color("#94a3b8"))
+	_item_label = _make_label("POSICIÓN  1° / 4", 22, Color("#ffd166"))
 	_item_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_item_panel.add_child(_item_label)
 

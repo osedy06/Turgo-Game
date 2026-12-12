@@ -25,7 +25,6 @@ var is_ghost: bool = false
 var _all_meshes: Array[MeshInstance3D] = []
 var _all_colliders: Array[CollisionObject3D] = []
 var _hazards: Array[HazardMover] = []
-var _pickups: Array[PowerupPickup] = []
 
 
 static func _make_mat(color: Color, roughness: float = 0.65, metallic: float = 0.05, emission: Color = Color.BLACK, emission_energy: float = 0.0) -> StandardMaterial3D:
@@ -1150,13 +1149,6 @@ func register_collider(col_obj: CollisionObject3D) -> void:
 	_all_colliders.append(col_obj)
 
 
-func add_powerup_pickup(pos: Vector3) -> void:
-	var pu := PowerupPickup.new()
-	pu.position = pos
-	add_child(pu)
-	_pickups.append(pu)
-
-
 func set_ghost_mode(valid: bool) -> void:
 	is_ghost = true
 	var ghost_mat := StandardMaterial3D.new()
@@ -1181,16 +1173,21 @@ func set_ghost_mode(valid: bool) -> void:
 		if is_instance_valid(h):
 			h.active = false
 
-	for pu in _pickups:
-		if is_instance_valid(pu):
-			pu.disable_for_ghost()
+
+var _wp_cache: Array[Vector3] = []
+var _wp_cache_xf: Transform3D = Transform3D()
+var _wp_cache_count: int = -1
 
 
 func get_world_waypoints() -> Array[Vector3]:
-	var pts: Array[Vector3] = []
-	for lp in local_waypoints:
-		pts.append(placement_transform * lp)
-	return pts
+	# Cacheado: se recalcula solo si cambia la colocación o la lista de waypoints.
+	if _wp_cache_count != local_waypoints.size() or _wp_cache_xf != placement_transform:
+		_wp_cache.clear()
+		for lp in local_waypoints:
+			_wp_cache.append(placement_transform * lp)
+		_wp_cache_xf = placement_transform
+		_wp_cache_count = local_waypoints.size()
+	return _wp_cache
 
 
 static func _arc_point(radius: float, angle: float, lat: float, turn_right: bool) -> Vector3:

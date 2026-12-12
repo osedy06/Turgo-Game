@@ -12,8 +12,7 @@ signal finished_track(car: CarController)
 signal fell_off(car: CarController)
 signal boosted(car: CarController)
 signal bumped(car: CarController, strength: float)
-signal powerup_collected(car: CarController, item_id: String)
-signal powerup_used(car: CarController, item_id: String)
+signal drift_tier_reached(car: CarController, tier: int)
 signal checkpoint_reached(car: CarController, cp_index: int)
 
 @export var control_type: ControlType = ControlType.PLAYER_1
@@ -59,9 +58,19 @@ var last_checkpoint_transform: Transform3D = Transform3D.IDENTITY
 var has_checkpoint: bool = false
 var parkour_falls: int = 0
 var last_grounded_y: float = 0.0
-var held_item: String = ""
-var shield_timer: float = 0.0
 var rival_cars: Array[CarController] = []
+
+# Avance en la pista (lo actualiza main.gd en el tick de física)
+var track_wp_idx: int = 0
+var track_progress: float = 0.0
+var race_position: int = 1
+
+# Sensación de manejo
+const STEER_RAMP_UP := 7.5 # qué tan rápido entra la dirección con teclado (por segundo)
+const STEER_RETURN := 11.0 # qué tan rápido vuelve al centro
+const HIGH_SPEED_STEER_MULT := 0.66 # giro a velocidad máxima respecto a baja velocidad
+var drift_dir: float = 0.0 # -1 / +1 fijado al iniciar el derrape
+var _drift_tier: int = 0
 
 # Bot AI state
 var ai_mode: String = "race" # "race" or "parking"
@@ -108,14 +117,12 @@ var _respawn_grace_timer: float = 0.0
 var _drift_particles: CPUParticles3D
 var _drift_particle_mat: StandardMaterial3D
 var _turbo_sparks: CPUParticles3D
-var _shield_bubble: MeshInstance3D
 
 
 func _ready() -> void:
 	floor_max_angle = deg_to_rad(46.0)
 	floor_snap_length = 0.45
 	_setup_drift_particles()
-	_setup_shield_bubble()
 	apply_car_color(car_color)
 	if _sensor:
 		_sensor.area_entered.connect(_on_trigger_area_entered)
@@ -212,12 +219,17 @@ func is_human() -> bool:
 	return control_type == ControlType.PLAYER_1 or control_type == ControlType.PLAYER_2
 
 
-func reset_to_transform(t: Transform3D) -> void:
+func _reset_motion_state(t: Transform3D) -> void:
+	# Estado común a reiniciar y reaparecer.
 	global_transform = t
 	velocity = Vector3.ZERO
+	last_grounded_y = t.origin.y
 	boost_timer = 0.0
 	drift_charge = 0.0
 	is_drifting = false
+	drift_dir = 0.0
+	_drift_tier = 0
+	_steer_input = 0.0
 	_ice_overlap_count = 0
 	is_on_ice = false
 	_knockback_timer = 0.0
@@ -235,6 +247,21 @@ func reset_to_transform(t: Transform3D) -> void:
 	_respawn_grace_timer = 2.6
 	weather_wind_force = Vector3.ZERO
 	has_fallen = false
+	_ai_stuck_timer = 0.0
+	_ai_reverse_timer = 0.0
+	_net_active = false
+	_net_target_pos = t.origin
+	_net_target_rot_y = t.basis.get_euler().y
+	visible = true
+	collision_layer = 2
+	if is_instance_valid(car_visual):
+		car_visual.reset_tilt()
+	# Teletransporte: que la interpolación de física no "arrastre" el carro desde la posición anterior.
+	reset_physics_interpolation()
+
+
+func reset_to_transform(t: Transform3D) -> void:
+	_reset_motion_state(t)
 	has_finished = false
 	safe_piece_idx = 0
 	last_checkpoint_idx = -1
@@ -242,58 +269,17 @@ func reset_to_transform(t: Transform3D) -> void:
 	last_checkpoint_transform = t
 	has_checkpoint = false
 	parkour_falls = 0
-	last_grounded_y = t.origin.y
-	held_item = ""
-	shield_timer = 0.0
-	if is_instance_valid(_shield_bubble):
-		_shield_bubble.visible = false
 	ai_waypoint_idx = 0
 	ai_target_spot = null
-	_ai_stuck_timer = 0.0
-	_ai_reverse_timer = 0.0
-	_net_active = false
-	_net_target_pos = t.origin
-	_net_target_rot_y = t.basis.get_euler().y
-	visible = true
-	collision_layer = 2
-	if is_instance_valid(car_visual):
-		car_visual.reset_tilt()
+	track_wp_idx = 0
+	track_progress = 0.0
+	race_position = 1
 
 
 func respawn_on_track(t: Transform3D, wp_idx: int) -> void:
-	global_transform = t
-	last_grounded_y = t.origin.y
-	velocity = Vector3.ZERO
-	boost_timer = 0.0
-	drift_charge = 0.0
-	is_drifting = false
-	_ice_overlap_count = 0
-	is_on_ice = false
-	_knockback_timer = 0.0
-	_car_bump_cooldown = 0.0
-	_last_ramp_vy = 0.0
-	_was_on_ramp = false
-	_loop_active = false
-	_loop_piece = null
-	_loop_angle = 0.0
-	_loop_cooldown = 0.0
-	_portal_cooldown = 0.0
-	_bounce_wall_cooldown = 0.0
-	_hop_cooldown = 0.0
-	_coyote_timer = 0.0
-	_respawn_grace_timer = 2.6
-	weather_wind_force = Vector3.ZERO
-	has_fallen = false
+	_reset_motion_state(t)
 	ai_waypoint_idx = wp_idx
-	_ai_stuck_timer = 0.0
-	_ai_reverse_timer = 0.0
-	_net_active = false
-	_net_target_pos = t.origin
-	_net_target_rot_y = t.basis.get_euler().y
-	visible = true
-	collision_layer = 2
-	if is_instance_valid(car_visual):
-		car_visual.reset_tilt()
+	track_wp_idx = maxi(track_wp_idx, wp_idx)
 
 
 func apply_boost(duration: float = 0.85, impulse: float = 5.5) -> void:
@@ -311,8 +297,6 @@ func apply_boost(duration: float = 0.85, impulse: float = 5.5) -> void:
 
 
 func apply_knockback(push_vec: Vector3) -> void:
-	if shield_timer > 0.0:
-		return
 	var resist := maxf(0.5, knockback_resist)
 	velocity.x += push_vec.x / resist
 	velocity.z += push_vec.z / resist
@@ -341,17 +325,6 @@ func try_mini_hop() -> bool:
 	_spawn_shockwave_ring()
 	boosted.emit(self)
 	return true
-
-
-func give_powerup(_item_id: String) -> bool:
-	# Pure driving skill mode: power-ups disabled
-	return false
-
-
-func use_held_item() -> void:
-	# Pure driving skill mode: power-ups disabled
-	held_item = ""
-	return
 
 
 func _spawn_shockwave_ring() -> void:
@@ -402,12 +375,6 @@ func _physics_process(delta: float) -> void:
 			else:
 				global_position = global_position.lerp(_net_target_pos, clampf(delta * 16.0, 0.0, 1.0))
 			rotation.y = lerp_angle(rotation.y, _net_target_rot_y, clampf(delta * 16.0, 0.0, 1.0))
-		if shield_timer > 0.0:
-			shield_timer = maxf(0.0, shield_timer - delta)
-		if is_instance_valid(_shield_bubble):
-			_shield_bubble.visible = shield_timer > 0.0
-			if _shield_bubble.visible:
-				_shield_bubble.rotate_y(delta * 2.0)
 		var r_fwd := -global_transform.basis.z
 		r_fwd.y = 0.0
 		r_fwd = r_fwd.normalized()
@@ -532,19 +499,18 @@ func _physics_process(delta: float) -> void:
 				throttle = ai_in.x
 				steer = ai_in.y
 				drift_held = ai_in.z > 0.5
-				_maybe_bot_use_item()
 
-	_steer_input = lerpf(_steer_input, steer, clampf(delta * 12.0, 0.0, 1.0))
+	if control_type == ControlType.BOT:
+		_steer_input = steer
+	else:
+		# Rampa de dirección: con teclado el giro entra progresivo y vuelve rápido al centro.
+		var steer_rate := STEER_RETURN if (absf(steer) < absf(_steer_input) or signf(steer) != signf(_steer_input)) else STEER_RAMP_UP
+		_steer_input = move_toward(_steer_input, steer, steer_rate * delta)
+	steer = _steer_input
 	_brake_active = throttle < -0.1
 
 	if boost_timer > 0.0:
 		boost_timer = maxf(0.0, boost_timer - delta)
-	if shield_timer > 0.0:
-		shield_timer = maxf(0.0, shield_timer - delta)
-	if is_instance_valid(_shield_bubble):
-		_shield_bubble.visible = shield_timer > 0.0
-		if _shield_bubble.visible:
-			_shield_bubble.rotate_y(delta * 2.0)
 	if _knockback_timer > 0.0:
 		_knockback_timer = maxf(0.0, _knockback_timer - delta)
 
@@ -566,10 +532,24 @@ func _physics_process(delta: float) -> void:
 		_coyote_timer = maxf(0.0, _coyote_timer - delta)
 
 	# Drift state & 2-tier mini-turbo charge (boosted by class drift_charge_rate)
-	var wants_drift := drift_held and on_floor and fwd_speed > 8.5 and absf(steer) > 0.15
-	if wants_drift:
+	# El derrape se inicia girando y se mantiene mientras sostengas el botón; la dirección queda fijada.
+	var can_start_drift := drift_held and on_floor and fwd_speed > 8.5 and absf(steer) > 0.3
+	var keep_drift := is_drifting and drift_held and fwd_speed > 6.0 and (on_floor or _coyote_timer > 0.0)
+	if can_start_drift and not is_drifting:
+		drift_dir = signf(steer)
+	if keep_drift or (can_start_drift and not is_drifting):
 		is_drifting = true
-		drift_charge = minf(1.8, drift_charge + delta * drift_charge_rate)
+		# Cerrar el derrape (girar hacia el mismo lado) carga más rápido que abrirlo.
+		var tight := clampf(steer * drift_dir, -1.0, 1.0)
+		var charge_mult := lerpf(0.55, 1.25, (tight + 1.0) * 0.5)
+		if on_floor:
+			drift_charge = minf(1.8, drift_charge + delta * drift_charge_rate * charge_mult)
+		var new_tier := 2 if drift_charge >= 1.2 else (1 if drift_charge >= 0.55 else 0)
+		if new_tier > _drift_tier:
+			_drift_tier = new_tier
+			drift_tier_reached.emit(self, new_tier)
+		# Dirección efectiva del derrape: siempre hacia drift_dir, más cerrada o más abierta según el input.
+		steer = drift_dir * clampf(0.7 + 0.45 * tight, 0.3, 1.15)
 	else:
 		if is_drifting and on_floor:
 			if drift_charge >= 1.2:
@@ -577,7 +557,9 @@ func _physics_process(delta: float) -> void:
 			elif drift_charge >= 0.55:
 				apply_boost(0.55, 4.2)
 		is_drifting = false
+		drift_dir = 0.0
 		drift_charge = 0.0
+		_drift_tier = 0
 
 	# Steering (very limited in mid-air so lining up jumps requires skill)
 	var speed_factor := clampf(absf(fwd_speed) / 6.0, 0.0, 1.0)
@@ -585,7 +567,10 @@ func _physics_process(delta: float) -> void:
 		var dir_sign := 1.0 if fwd_speed >= -0.2 else -1.0
 		var active_turn := drift_turn_speed if is_drifting else turn_speed
 		var air_mult := 1.0 if on_floor else 0.14
-		rotate_y(steer * active_turn * speed_factor * dir_sign * air_mult * delta)
+		# A alta velocidad el giro se reduce (más estable); en derrape no, porque ahí es donde se cierra la curva.
+		var hs_t := clampf((absf(fwd_speed) - 8.0) / maxf(1.0, max_speed - 8.0), 0.0, 1.0)
+		var high_speed_mult := 1.0 if is_drifting else lerpf(1.0, HIGH_SPEED_STEER_MULT, hs_t * hs_t)
+		rotate_y(steer * active_turn * speed_factor * dir_sign * air_mult * high_speed_mult * delta)
 
 		forward = -global_transform.basis.z
 		forward.y = 0.0
@@ -898,7 +883,7 @@ func _update_visuals(delta: float, fwd_speed: float, lat_speed: float) -> void:
 	else:
 		target_pitch = clampf(velocity.y * 0.035, -0.45, 0.45)
 
-	var drift_yaw := _steer_input * 0.18 if is_drifting else 0.0
+	var drift_yaw := drift_dir * 0.22 if is_drifting else 0.0
 	car_visual.set_body_tilt(target_pitch, drift_yaw, target_roll, delta)
 	car_visual.set_wheel_visuals(_steer_input * 0.42, -fwd_speed * delta * 2.8)
 
@@ -935,11 +920,6 @@ func _on_trigger_area_entered(area: Area3D) -> void:
 			if not has_finished and not has_fallen:
 				has_finished = true
 				finished_track.emit(self)
-		"hazard_push":
-			if _knockback_timer <= 0.05 and area.has_meta("hazard_mover"):
-				var mover: HazardMover = area.get_meta("hazard_mover")
-				if is_instance_valid(mover):
-					apply_knockback(mover.get_push_vector(global_position, area.global_position))
 		"loop_360":
 			if not _loop_active and _loop_cooldown <= 0.0 and area.has_meta("loop_piece"):
 				var lp: TrackPiece = area.get_meta("loop_piece")
@@ -950,7 +930,7 @@ func _on_trigger_area_entered(area: Area3D) -> void:
 					car_fwd.y = 0.0
 					if piece_fwd.normalized().dot(car_fwd.normalized()) > 0.20:
 						var entry_spd := Vector2(velocity.x, velocity.z).length()
-						if entry_spd < 8.5 and control_type != ControlType.BOT:
+						if entry_spd < 8.5:
 							return
 						var local_p := lp.global_transform.inverse() * global_position
 						_loop_piece = lp
@@ -959,7 +939,7 @@ func _on_trigger_area_entered(area: Area3D) -> void:
 						_loop_shift = float(area.get_meta("loop_shift"))
 						_loop_lat = clampf(local_p.x, -3.2, 3.2)
 						_loop_angle = 0.02
-						_loop_speed = maxf(entry_spd, 22.0) if control_type == ControlType.BOT else entry_spd
+						_loop_speed = entry_spd
 						_loop_active = true
 		"portal_warp":
 			if _portal_cooldown <= 0.0 and area.has_meta("portal_piece"):
@@ -971,6 +951,7 @@ func _on_trigger_area_entered(area: Area3D) -> void:
 					var exit_world := pp.global_transform * (exit_local + Vector3(lat, 0.0, 0.0))
 					var exit_basis := pp.global_transform.basis.orthonormalized()
 					global_transform = Transform3D(exit_basis, exit_world)
+					reset_physics_interpolation()
 					velocity = (-exit_basis.z) * maxf(velocity.length(), max_speed * 1.05)
 					_portal_cooldown = 0.85
 					_sync_bot_waypoint_ahead()
@@ -1095,40 +1076,3 @@ func _setup_drift_particles() -> void:
 	smesh.material = smat
 	_turbo_sparks.mesh = smesh
 	add_child(_turbo_sparks)
-
-
-func _setup_shield_bubble() -> void:
-	_shield_bubble = MeshInstance3D.new()
-	var sph := SphereMesh.new()
-	sph.radius = 2.15
-	sph.height = 3.1
-	sph.radial_segments = 16
-	sph.rings = 10
-	_shield_bubble.mesh = sph
-	var mat := StandardMaterial3D.new()
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.albedo_color = Color(0.0, 0.92, 1.0, 0.26)
-	mat.emission_enabled = true
-	mat.emission = Color("#00f5d4")
-	mat.emission_energy_multiplier = 1.4
-	_shield_bubble.material_override = mat
-	_shield_bubble.position = Vector3(0.0, 0.85, 0.0)
-	_shield_bubble.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_shield_bubble.visible = false
-	add_child(_shield_bubble)
-
-
-func _maybe_bot_use_item() -> void:
-	if held_item == "":
-		return
-	match held_item:
-		"shield":
-			use_held_item()
-		"nitro":
-			if is_on_floor() and absf(_steer_input) < 0.25:
-				use_held_item()
-		"shockwave":
-			for r in rival_cars:
-				if is_instance_valid(r) and r != self and not r.has_fallen and global_position.distance_to(r.global_position) < 7.5:
-					use_held_item()
-					break

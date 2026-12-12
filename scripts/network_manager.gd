@@ -5,8 +5,8 @@ signal room_state_changed(players: Array[Dictionary], config: Dictionary, is_hos
 signal connection_status_changed(status_text: String, connected: bool, is_host: bool)
 signal remote_match_start_requested(config: Dictionary)
 signal remote_car_state_received(slot_index: int, pos: Vector3, rot_y: float, vel: Vector3, steer: float, drifting: bool, boosting: bool)
-signal remote_powerup_used(slot_index: int, item_id: String)
 signal remote_build_piece_committed(piece_id: String)
+signal remote_race_event(kind: String, slot_index: int, value: float)
 
 const DEFAULT_PORT := 7777
 const MAX_PLAYERS := 4
@@ -162,12 +162,6 @@ func broadcast_car_state(slot_index: int, pos: Vector3, rot_y: float, vel: Vecto
 	_rpc_car_state.rpc(slot_index, pos, rot_y, vel, steer, drifting, boosting)
 
 
-func broadcast_powerup(slot_index: int, item_id: String) -> void:
-	if not is_online:
-		return
-	_rpc_powerup_used.rpc(slot_index, item_id)
-
-
 func broadcast_build_piece(piece_id: String) -> void:
 	if not is_online:
 		return
@@ -268,14 +262,42 @@ func _rpc_start_match(cfg: Dictionary) -> void:
 	remote_match_start_requested.emit(room_config)
 
 
+func _sender_controls_slot(sender_id: int, slot_index: int) -> bool:
+	# Un jugador solo puede mover su propio carro; el host (id 1) además mueve a los bots.
+	if slot_index < 0 or slot_index >= room_slots.size():
+		return false
+	var owner_peer := int(room_slots[slot_index].get("peer_id", 0))
+	if owner_peer == sender_id:
+		return true
+	return sender_id == 1 and owner_peer == 0
+
+
 @rpc("any_peer", "unreliable_ordered")
 func _rpc_car_state(slot_index: int, pos: Vector3, rot_y: float, vel: Vector3, steer: float, drifting: bool, boosting: bool) -> void:
+	if not _sender_controls_slot(multiplayer.get_remote_sender_id(), slot_index):
+		return
 	remote_car_state_received.emit(slot_index, pos, rot_y, vel, steer, drifting, boosting)
 
 
+func broadcast_race_event(kind: String, slot_index: int, value: float = 0.0) -> void:
+	if not is_online or multiplayer.multiplayer_peer == null:
+		return
+	_rpc_race_event.rpc(kind, slot_index, value)
+
+
 @rpc("any_peer", "reliable")
-func _rpc_powerup_used(slot_index: int, item_id: String) -> void:
-	remote_powerup_used.emit(slot_index, item_id)
+func _rpc_race_event(kind: String, slot_index: int, value: float) -> void:
+	var sender := multiplayer.get_remote_sender_id()
+	match kind:
+		"fell":
+			# Cada jugador informa sus propias caídas (el host las de los bots).
+			if not _sender_controls_slot(sender, slot_index):
+				return
+		_:
+			# Llegadas, puntos de parqueo y fin de ronda: solo el host decide.
+			if sender != 1:
+				return
+	remote_race_event.emit(kind, slot_index, value)
 
 
 @rpc("authority", "reliable")
