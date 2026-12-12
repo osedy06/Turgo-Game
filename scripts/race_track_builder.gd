@@ -238,7 +238,92 @@ static func build_segments(samples: PackedVector3Array, closed_loop: bool, runof
 		pieces.append(p)
 		s = e
 		seg_idx += 1
+	if runoff_mat == null:
+		_add_corner_signs(pieces, samples, radii, closed_loop)
 	return pieces
+
+
+static func _add_corner_signs(pieces: Array[TrackPiece], samples: PackedVector3Array, radii: PackedFloat32Array, closed_loop: bool) -> void:
+	# Curvas cerradas: chevrones flotando por fuera de la curva y carteles de frenada antes.
+	var n := samples.size()
+	var i := 6
+	while i < n - 6:
+		if absf(radii[i]) >= 30.0:
+			i += 1
+			continue
+		var j := i
+		var apex := i
+		while j < n - 1 and absf(radii[j]) < 30.0:
+			if absf(radii[j]) < absf(radii[apex]):
+				apex = j
+			j += 1
+		var right_turn := radii[apex] > 0.0
+		for off in [-5, -1, 3]:
+			var k := clampi(apex + off, 1, n - 2)
+			_corner_board(pieces, samples, k, right_turn, closed_loop)
+		# Cartel de frenada ~30 m antes de la curva, en el lado de afuera
+		var b := i - 15
+		if b > 4:
+			_brake_board(pieces, samples, b, right_turn, closed_loop)
+		i = j + 8
+
+
+static func _piece_for_sample(pieces: Array[TrackPiece], k: int) -> TrackPiece:
+	return pieces[clampi(k / SAMPLES_PER_SEGMENT, 0, pieces.size() - 1)]
+
+
+static func _corner_board(pieces: Array[TrackPiece], samples: PackedVector3Array, k: int, right_turn: bool, closed_loop: bool) -> void:
+	var p := _piece_for_sample(pieces, k)
+	var f := frame_at(samples, k)
+	var side := -1.0 if right_turn else 1.0 # por fuera de la curva
+	var hw := width_at(k, samples.size(), closed_loop) * 0.5
+	var pos := f.origin + f.basis.x * side * (hw + 1.4) + Vector3(0.0, 0.9, 0.0)
+	# El cartel mira hacia el carro que llega (hacia atrás de la pista)
+	var face := Transform3D(Basis.looking_at(f.basis.z, Vector3.UP), pos)
+	var board := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(2.6, 1.3, 0.14)
+	board.mesh = bm
+	board.material_override = TrackPiece.mat_curb_red()
+	board.transform = p.placement_transform.affine_inverse() * face
+	board.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	p.add_child(board)
+	p._all_meshes.append(board)
+	var arrows := Label3D.new()
+	arrows.text = "❯❯❯" if right_turn else "❮❮❮"
+	arrows.font_size = 96
+	arrows.pixel_size = 0.012
+	arrows.modulate = Color.WHITE
+	arrows.outline_size = 0
+	arrows.double_sided = false
+	arrows.transform = p.placement_transform.affine_inverse() * face * Transform3D(Basis(Vector3.UP, PI), Vector3(0.0, 0.0, -0.08))
+	p.add_child(arrows)
+	var leg := MeshInstance3D.new()
+	var lm := BoxMesh.new()
+	lm.size = Vector3(0.18, 2.2, 0.18)
+	leg.mesh = lm
+	leg.material_override = TrackPiece.mat_curb_white()
+	leg.transform = p.placement_transform.affine_inverse() * Transform3D(face.basis, pos + Vector3(0.0, -1.5, 0.0))
+	p.add_child(leg)
+	p._all_meshes.append(leg)
+
+
+static func _brake_board(pieces: Array[TrackPiece], samples: PackedVector3Array, k: int, right_turn: bool, closed_loop: bool) -> void:
+	var p := _piece_for_sample(pieces, k)
+	var f := frame_at(samples, k)
+	var side := -1.0 if right_turn else 1.0
+	var hw := width_at(k, samples.size(), closed_loop) * 0.5
+	var pos := f.origin + f.basis.x * side * (hw + 1.2) + Vector3(0.0, 1.4, 0.0)
+	var lbl := Label3D.new()
+	lbl.text = "⚠ FRENA\n" + ("CURVA ➜" if right_turn else "⬅ CURVA")
+	lbl.font_size = 64
+	lbl.pixel_size = 0.011
+	lbl.modulate = Color("#facc15")
+	lbl.outline_size = 14
+	lbl.outline_modulate = Color("#111827")
+	lbl.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
+	lbl.position = p.placement_transform.affine_inverse() * pos
+	p.add_child(lbl)
 
 
 static func _build_segment_mesh(p: TrackPiece, samples: PackedVector3Array, radii: PackedFloat32Array, s: int, e: int, n: int, closed_loop: bool, runoff_mat: Material, seg_idx: int) -> void:
@@ -255,6 +340,12 @@ static func _build_segment_mesh(p: TrackPiece, samples: PackedVector3Array, radi
 	lines.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var has_curb := false
 	var down := Vector3(0.0, -TrackPiece.ROAD_THICKNESS, 0.0)
+	# Faldón a franjas bajo el borde (solo visual): la cinta flotante se lee mejor a velocidad
+	var skirt_a := SurfaceTool.new()
+	skirt_a.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var skirt_b := SurfaceTool.new()
+	skirt_b.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var skirt := Vector3(0.0, -(TrackPiece.ROAD_THICKNESS + 0.9), 0.0)
 
 	for i in range(s, e):
 		var f0 := frame_at(samples, i)
@@ -276,6 +367,12 @@ static func _build_segment_mesh(p: TrackPiece, samples: PackedVector3Array, radi
 		TrackPiece._add_quad_cw(road, rr0 + down, rr1 + down, l1 + down, l0 + down, Vector3.DOWN)
 		TrackPiece._add_quad_cw(road, l0 + down, l1 + down, l1, l0, -lr0)
 		TrackPiece._add_quad_cw(road, rr0, rr1, rr1 + down, rr0 + down, lr0)
+		if runoff_mat == null:
+			var sk: SurfaceTool = skirt_a if (i / 2) % 2 == 0 else skirt_b
+			var ins := 0.05
+			TrackPiece._add_quad_cw(sk, l0 + skirt + lr0 * ins, l1 + skirt + lr1 * ins, l1 + down + lr1 * ins, l0 + down + lr0 * ins, -lr0)
+			TrackPiece._add_quad_cw(sk, rr0 + down - lr0 * ins, rr1 + down - lr1 * ins, rr1 + skirt - lr1 * ins, rr0 + skirt - lr0 * ins, lr0)
+			TrackPiece._add_quad_cw(sk, rr0 + skirt - lr0 * ins, rr1 + skirt - lr1 * ins, l1 + skirt + lr1 * ins, l0 + skirt + lr0 * ins, Vector3.DOWN)
 		# Zonas de escape (solo si se pidieron; en Carreras la pista es solo la pista)
 		if runoff_mat != null:
 			var drop := Vector3(0.0, -0.06, 0.0)
@@ -360,6 +457,33 @@ static func _build_segment_mesh(p: TrackPiece, samples: PackedVector3Array, radi
 			cm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			p.add_child(cm)
 			p._all_meshes.append(cm)
+
+	if runoff_mat == null:
+		for pair in [[skirt_a, TrackPiece.mat_curb_red()], [skirt_b, TrackPiece.mat_curb_white()]]:
+			var smi := MeshInstance3D.new()
+			smi.mesh = (pair[0] as SurfaceTool).commit()
+			if smi.mesh == null or smi.mesh.get_surface_count() == 0:
+				continue
+			smi.material_override = pair[1]
+			smi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			p.add_child(smi)
+			p._all_meshes.append(smi)
+		# Pilar de soporte que se pierde hacia abajo (sin colisión)
+		if seg_idx % 2 == 0:
+			var mid_p := (s + e) / 2
+			var pil := MeshInstance3D.new()
+			var cyl := CylinderMesh.new()
+			cyl.top_radius = 0.7
+			cyl.bottom_radius = 1.2
+			cyl.height = 45.0
+			cyl.radial_segments = 10
+			cyl.rings = 1
+			pil.mesh = cyl
+			pil.material_override = TrackPiece.mat_curb_red() if seg_idx % 4 == 0 else TrackPiece._make_mat(Color("#475569"), 0.9, 0.05)
+			pil.position = inv * (samples[mid_p] + Vector3(0.0, -TrackPiece.ROAD_THICKNESS - 0.9 - 22.5, 0.0))
+			pil.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			p.add_child(pil)
+			p._all_meshes.append(pil)
 
 	# Postes de luz en el exterior de la pista cada 3 segmentos (solo con zonas de escape)
 	if runoff_mat != null and seg_idx % 3 == 1:
