@@ -104,6 +104,7 @@ var _last_record_line: String = ""
 var cup_active: bool = false
 var cup_act: int = 1
 var parkour_total_checkpoints: int = 0
+var parkour_route: String = "climb" # "climb" = Ascenso mortal · "marathon" = Maratón de 30 CP
 var collapse_elapsed: float = 0.0
 var collapse_elim_order: Array[CarController] = []
 
@@ -1125,8 +1126,13 @@ func _start_gta_parkour_mode(cfg: Dictionary = {}) -> void:
 	current_round = 1
 	endless_mode = false
 	_apply_season_theme(sea)
-	parkour_total_checkpoints = track_manager.build_gta_parkour_circuit(active_season)
-	hud.show_toast("🎢 PARKOUR · %s · %d CP · [Shift/F] Salto · [R] Respawn" % [weather.get_season_badge_text(), parkour_total_checkpoints], Color("#f472b6"))
+	parkour_route = str(cfg.get("route", parkour_route))
+	if parkour_route == "climb":
+		parkour_total_checkpoints = track_manager.build_extreme_climb(active_season)
+		hud.show_toast("🧗 ASCENSO MORTAL · %s · %d CP · Sin barandas: ¡no mires abajo!" % [weather.get_season_badge_text(), parkour_total_checkpoints], Color("#f472b6"))
+	else:
+		parkour_total_checkpoints = track_manager.build_gta_parkour_circuit(active_season)
+		hud.show_toast("🎢 PARKOUR · %s · %d CP · [Shift/F] Salto · [R] Respawn" % [weather.get_season_badge_text(), parkour_total_checkpoints], Color("#f472b6"))
 	_start_race_countdown()
 
 
@@ -1254,6 +1260,7 @@ func _start_race_countdown() -> void:
 	for c in racers:
 		c.ai_mode = "race"
 		c.ai_waypoints = track_manager.all_world_waypoints.duplicate()
+		c.ai_lane_scales = track_manager.all_waypoint_lane_scales.duplicate()
 		c.ai_waypoint_idx = 0
 
 	var is_local_2p_cam := (human_player_count == 2 and (net == null or not net.is_online))

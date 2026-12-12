@@ -15,6 +15,8 @@ var first_intact_piece_idx: int = 0
 var ghost_piece: TrackPiece
 var current_tip: Transform3D = Transform3D.IDENTITY
 var all_world_waypoints: Array[Vector3] = []
+# Cuánto puede separarse un bot de la línea central en cada waypoint (1 = libre, 0 = centro exacto)
+var all_waypoint_lane_scales: PackedFloat32Array = PackedFloat32Array()
 
 var _pieces_root: Node3D
 var _scenery_root: Node3D
@@ -480,6 +482,38 @@ func generate_driving_track(layout: String, length_val: int, seed_val: int, seas
 	return used_seed
 
 
+func build_extreme_climb(theme_id: String, seed_val: int = 0) -> int:
+	# Parkour extremo "Ascenso mortal" (ver ClimbRouteBuilder). Devuelve el número de checkpoints.
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_val if seed_val != 0 else 91300 + abs(theme_id.hash() % 997)
+	clear_all()
+	start_piece = TrackCatalog.create_piece("start")
+	start_piece.placement_transform = Transform3D.IDENTITY
+	start_piece.transform = Transform3D.IDENTITY
+	_pieces_root.add_child(start_piece)
+	placed_pieces.append(start_piece)
+
+	var route := ClimbRouteBuilder.generate(rng, ClimbRouteBuilder.difficulty_for_theme(theme_id))
+	var cp_total := 0
+	for seg in ClimbRouteBuilder.build_pieces(route, theme_id):
+		_pieces_root.add_child(seg)
+		placed_pieces.append(seg)
+		if seg.has_meta("climb_cp"):
+			cp_total += 1
+			seg.add_checkpoint_beacon(Vector3.ZERO, int(seg.get_meta("climb_cp")), placed_pieces.size() - 1)
+
+	var samples: PackedVector3Array = route["samples"]
+	current_tip = RaceTrackBuilder.frame_at(samples, samples.size() - 1)
+	finish_piece = TrackCatalog.create_piece("finish")
+	finish_piece.placement_transform = current_tip
+	finish_piece.transform = current_tip
+	_pieces_root.add_child(finish_piece)
+
+	_rebuild_waypoints()
+	track_updated.emit()
+	return cp_total
+
+
 func _runoff_material(season_id: String) -> StandardMaterial3D:
 	var col := Color("#4d7c3a") # pasto
 	match season_id:
@@ -758,17 +792,23 @@ func get_min_track_y() -> float:
 
 func _rebuild_waypoints() -> void:
 	all_world_waypoints.clear()
+	all_waypoint_lane_scales.clear()
 	for p in placed_pieces:
-		for wp in p.get_world_waypoints():
-			all_world_waypoints.append(wp)
+		var scales: Array = p.get_meta("wp_lane_scale", [])
+		var wps := p.get_world_waypoints()
+		for wi in range(wps.size()):
+			all_world_waypoints.append(wps[wi])
+			all_waypoint_lane_scales.append(float(scales[wi]) if wi < scales.size() else 1.0)
 	if is_instance_valid(finish_piece):
 		for wp in finish_piece.get_world_waypoints():
 			all_world_waypoints.append(wp)
+			all_waypoint_lane_scales.append(1.0)
 	if is_lap_circuit and is_instance_valid(start_piece):
 		# Circuito: repetir los waypoints de la recta de salida al final para que la IA
 		# y el progreso "vean" la línea de meta (z = -11) por delante al cerrar la vuelta.
 		for wp in start_piece.get_world_waypoints():
 			all_world_waypoints.append(wp)
+			all_waypoint_lane_scales.append(1.0)
 	refresh_biome_scenery()
 
 

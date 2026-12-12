@@ -98,6 +98,9 @@ var _rand_tracks: int = 3
 var _rand_style: String = "circuit"
 var _rand_gearbox: String = "auto"
 var _gear_btns: Dictionary = {}
+var _pk_route: String = "climb" # "climb" = Ascenso mortal · "marathon" = Maratón 30 CP
+var _route_btns: Dictionary = {}
+var _parkour_opts_box: PanelContainer
 var _hub_theme_badge: Label
 var _summary_world_lbl: Label
 var _summary_mode_lbl: Label
@@ -690,7 +693,7 @@ func _on_modal_primary() -> void:
 		"parkour_next":
 			next_parkour_world_pressed.emit(_next_parkour_world_id)
 		"parkour_end":
-			start_selected_mode_pressed.emit({"mode": "gta_parkour", "season": _selected_season})
+			start_selected_mode_pressed.emit({"mode": "gta_parkour", "season": _selected_season, "route": _pk_route})
 
 
 func _on_modal_secondary() -> void:
@@ -1134,7 +1137,7 @@ func _build_hub_modes_view(parent: Control) -> void:
 		{
 			"id": "gta_parkour",
 			"title": "PARKOUR\nEXTREMO",
-			"sub": "Obstáculos • Saltos • Acrobacias",
+			"sub": "Escalar • Saltos al vacío • Sin barandas",
 			"img": "res://assets/ui/card_parkour.jpg",
 			"color": Color("#f97316"),
 		},
@@ -1310,6 +1313,27 @@ func _build_hub_modes_view(parent: Control) -> void:
 	_seed_input.add_theme_font_size_override("font_size", 12)
 	seed_row.add_child(_seed_input)
 
+	# 3B. Opciones de Parkour: tipo de ruta
+	_parkour_opts_box = _make_pill(Color(0.10, 0.05, 0.10, 0.94), Color("#f97316"), 2)
+	_parkour_opts_box.visible = false
+	right_vb.add_child(_parkour_opts_box)
+	var pk_row := HBoxContainer.new()
+	pk_row.add_theme_constant_override("separation", 8)
+	_parkour_opts_box.add_child(pk_row)
+	pk_row.add_child(_make_label("🧗 Ruta:", 13, Color("#fed7aa")))
+	_route_btns.clear()
+	for rd in [{"id": "climb", "label": "Ascenso mortal (sube sin barandas)"}, {"id": "marathon", "label": "Maratón 30 CP"}]:
+		var rid: String = rd["id"]
+		var rb := Button.new()
+		rb.text = rd["label"]
+		rb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		rb.custom_minimum_size = Vector2(80, 32)
+		rb.add_theme_font_size_override("font_size", 13)
+		rb.add_theme_color_override("font_color", Color.WHITE)
+		rb.pressed.connect(func(): _set_parkour_route(rid))
+		pk_row.add_child(rb)
+		_route_btns[rid] = rb
+
 	_mode_hint_lbl = _make_label("", 13, Color("#f1f5f9"))
 	_mode_hint_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_mode_hint_lbl.visible = false
@@ -1393,6 +1417,7 @@ func _build_hub_modes_view(parent: Control) -> void:
 	_set_random_tracks(3)
 	_set_random_style("circuit")
 	_set_gearbox("auto")
+	_set_parkour_route("climb")
 	_set_selected_season("desierto")
 
 
@@ -1705,7 +1730,8 @@ func _refresh_summary_labels() -> void:
 				for w in ProgressManager.PARKOUR_CAMPAIGN:
 					if _parkour_completed.has(str(w["id"])):
 						done_cnt += 1
-				_summary_mode_lbl.text = "🎢 CAMPAÑA PARKOUR: %d / %d MUNDOS" % [done_cnt, ProgressManager.PARKOUR_CAMPAIGN.size()]
+				var route_txt := "ASCENSO MORTAL" if _pk_route == "climb" else "MARATÓN 30 CP"
+				_summary_mode_lbl.text = "🎢 PARKOUR · %s · %d / %d MUNDOS" % [route_txt, done_cnt, ProgressManager.PARKOUR_CAMPAIGN.size()]
 			"parking_chaos":
 				_summary_mode_lbl.text = "🅿️ MODO: PARQUEO CAÓTICO (8 ZONAS)"
 			_:
@@ -1739,11 +1765,13 @@ func _select_local_mode(mode_id: String) -> void:
 	var is_rand := (mode_id == "random_circuit")
 	if _random_opts_box:
 		_random_opts_box.visible = is_rand
+	if _parkour_opts_box:
+		_parkour_opts_box.visible = (mode_id == "gta_parkour")
 	if _mode_hint_lbl:
 		_mode_hint_lbl.visible = not is_rand
 		match mode_id:
 			"gta_parkour":
-				_mode_hint_lbl.text = "🎢 Ruta Parkour en Equipo (6 Mundos): supera cada mundo para desbloquear el siguiente · [Shift/F] Salto · [R] Respawn."
+				_mode_hint_lbl.text = "🎢 6 mundos, cada uno más mortal: supera uno para abrir el siguiente · [Shift/F] Salto · [R] Checkpoint"
 			"parking_chaos":
 				_mode_hint_lbl.text = "🅿️ Parqueo Caótico: Arena abierta de 4 autos · Frena en parqueos libres y disputa con puro volante."
 	# If entering Parkour while a locked world is selected, snap to highest unlocked campaign world!
@@ -1779,6 +1807,13 @@ func _set_random_style(sid: String) -> void:
 	# Las vueltas solo aplican al circuito
 	for k in _tracks_btns.keys():
 		(_tracks_btns[k] as Button).disabled = (sid != "circuit")
+	_refresh_summary_labels()
+
+
+func _set_parkour_route(rid: String) -> void:
+	_pk_route = rid
+	for k in _route_btns.keys():
+		(_route_btns[k] as Button).add_theme_stylebox_override("normal", _toggle_style(str(k) == rid, Color("#f97316")))
 	_refresh_summary_labels()
 
 
@@ -1833,6 +1868,7 @@ func _on_launch_local_pressed() -> void:
 		"tracks": _rand_tracks,
 		"style": _rand_style,
 		"gearbox": _rand_gearbox,
+		"route": _pk_route,
 		"season": _selected_season,
 		"seed": seed_val,
 	}

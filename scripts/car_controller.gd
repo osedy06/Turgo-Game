@@ -98,6 +98,7 @@ var _drift_tier: int = 0
 # Bot AI state
 var ai_mode: String = "race" # "race" or "parking"
 var ai_waypoints: Array[Vector3] = []
+var ai_lane_scales: PackedFloat32Array = PackedFloat32Array() # por waypoint; vacío = sin límite
 var ai_waypoint_idx: int = 0
 var ai_parking_arena: ParkingArena = null
 var ai_target_spot: ParkingSpot = null
@@ -879,7 +880,10 @@ func _compute_bot_inputs(delta: float) -> Vector3:
 		seg_dir.y = 0.0
 		if seg_dir.length_squared() > 0.1:
 			var seg_right := seg_dir.normalized().cross(Vector3.UP)
-			target_pos += seg_right * (ai_lane_offset * 0.75)
+			var lane_scale := 1.0
+			if ai_waypoint_idx < ai_lane_scales.size():
+				lane_scale = minf(ai_lane_scales[ai_waypoint_idx], ai_lane_scales[look_idx] if look_idx < ai_lane_scales.size() else 1.0)
+			target_pos += seg_right * (ai_lane_offset * 0.75 * lane_scale)
 
 	elif ai_mode == "parking":
 		if is_instance_valid(ai_parking_arena):
