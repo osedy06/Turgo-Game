@@ -1,0 +1,1923 @@
+extends Node3D
+
+enum GameMode {
+	BUILD_RACE,
+	RANDOM_CIRCUIT,
+	QUICK_RACE,
+	PARKING_CHAOS,
+	TURBO_CUP,
+	GTA_PARKOUR,
+}
+
+enum GameState {
+	MENU,
+	GARAGE,
+	BUILD,
+	BOT_BUILD,
+	COUNTDOWN,
+	RACE,
+	ROUND_END,
+	MATCH_END,
+	PARKING_ACTIVE,
+	PARKING_END,
+	COLLAPSE_ACTIVE,
+	COLLAPSE_END,
+}
+
+const CAR_SCENE: PackedScene = preload("res://scenes/car.tscn")
+const MAX_ROUNDS := 5
+const PARKING_START_TIME := 68.0
+const FINISH_POINTS: Array[int] = [150, 100, 60, 30]
+
+const RACER_COLORS: Array[Color] = [
+	Color("#ff4d2e"), # Rojo (J1)
+	Color("#38bdf8"), # Azul (J2 o Bot Azul)
+	Color("#facc15"), # Amarillo (Bot Amarillo)
+	Color("#a855f7"), # Morado (Bot Morado)
+]
+
+var active_mode: GameMode = GameMode.BUILD_RACE
+var state: GameState = GameState.MENU
+var human_player_count: int = 1
+var current_round: int = 1
+var active_max_rounds: int = 3
+var endless_mode: bool = false
+var race_elapsed: float = 0.0
+var race_finish_grace: float = -1.0
+var parking_time_left: float = PARKING_START_TIME
+
+var racers: Array[CarController] = []
+var racer_appearances: Array[Dictionary] = [
+	{"body": Color("#5b21b6"), "secondary": Color("#f8fafc"), "neon": Color("#4ade20"), "rim": Color("#475569"), "style": CarVisualBase.BodyStyle.MONSTER_3D, "wheels": CarVisualBase.WheelStyle.NEON_RING, "accessory": CarVisualBase.RoofAccessory.NONE},
+	{"body": Color("#ef4444"), "secondary": Color("#f8fafc"), "neon": Color("#00f5d4"), "rim": Color("#e2e8f0"), "style": CarVisualBase.BodyStyle.SPORT, "wheels": CarVisualBase.WheelStyle.SPORT, "accessory": CarVisualBase.RoofAccessory.NONE},
+	{"body": Color("#eab308"), "secondary": Color("#f8fafc"), "neon": Color("#00f5d4"), "rim": Color("#1e293b"), "style": CarVisualBase.BodyStyle.FORMULA, "wheels": CarVisualBase.WheelStyle.SLICK_WIDE, "accessory": CarVisualBase.RoofAccessory.NONE},
+	{"body": Color("#16a34a"), "secondary": Color("#f8fafc"), "neon": Color("#ffd166"), "rim": Color("#ffd166"), "style": CarVisualBase.BodyStyle.OFFROAD, "wheels": CarVisualBase.WheelStyle.MONSTER, "accessory": CarVisualBase.RoofAccessory.NONE},
+]
+var scores: Dictionary = {} # CarController -> int
+var round_finish_order: Array[CarController] = []
+var build_queue: Array[CarController] = []
+var active_builder: CarController = null
+var build_pick_idx: int = 0
+var build_pick_total: int = 2
+var current_draft: Array[Dictionary] = []
+
+var parking_arena: ParkingArena = null
+var collapse_arena: CollapseArena = null
+var _garage_turntable: Node3D = null
+var _scenic_islands: Array[Dictionary] = []
+var _scenic_rock_mat: StandardMaterial3D = null
+var _scenic_grass_mat: StandardMaterial3D = null
+var _scenic_cloud_mat: StandardMaterial3D = null
+var _scenic_ocean_mat: StandardMaterial3D = null
+var _scenic_foliage_mat: StandardMaterial3D = null
+var _scenic_clouds_root: Node3D = null
+var _scenic_balloons_root: Node3D = null
+var _space_decor_root: Node3D = null
+var _scenic_ocean_mesh: MeshInstance3D = null
+var active_season: String = "cielo"
+var sfx: SFXManager = null
+var net: NetworkManager = null
+var weather: WeatherDirector = null
+var ghost: GhostRecorder = null
+var progress: ProgressManager = null
+var _net_sync_accum: float = 0.0
+var _online_client_pieces_received: int = 0
+var last_random_config: Dictionary = {"length": 30, "style": "balanced", "seed": 0}
+var current_random_seed: int = 0
+var _local_finish_time: float = -1.0
+var _last_record_line: String = ""
+var cup_active: bool = false
+var cup_act: int = 1
+var parkour_total_checkpoints: int = 0
+var collapse_elapsed: float = 0.0
+var collapse_elim_order: Array[CarController] = []
+
+@onready var world_env: WorldEnvironment = $WorldEnvironment
+@onready var sun_light: DirectionalLight3D = $DirectionalLight3D
+@onready var track_manager: TrackManager = $TrackManager
+@onready var car_p1: CarController = $Car
+@onready var cam: GameCamera = $GameCamera
+@onready var hud: GameHUD = $GameHUD
+
+
+func _ready() -> void:
+	_setup_input_map()
+	sfx = SFXManager.new()
+	sfx.name = "SFXManager"
+	add_child(sfx)
+
+	net = NetworkManager.new()
+	net.name = "NetworkManager"
+	add_child(net)
+	net.room_state_changed.connect(_on_net_room_state_changed)
+	net.connection_status_changed.connect(_on_net_connection_status_changed)
+	net.remote_match_start_requested.connect(_on_net_match_start_requested)
+	net.remote_car_state_received.connect(_on_net_car_state_received)
+	net.remote_powerup_used.connect(_on_net_powerup_used)
+	net.remote_build_piece_committed.connect(_on_net_build_piece_committed)
+
+	weather = WeatherDirector.new()
+	weather.name = "WeatherDirector"
+	add_child(weather)
+	weather.setup(world_env, sun_light, self)
+	weather.weather_changed.connect(_on_weather_changed)
+	weather.thunder_flash.connect(_on_thunder_flash)
+
+	ghost = GhostRecorder.new()
+	ghost.name = "GhostRecorder"
+	add_child(ghost)
+	ghost.setup_ghost_mesh(self)
+
+	progress = ProgressManager.new()
+
+	_spawn_scenic_backdrop()
+	_init_racers()
+	track_manager.track_updated.connect(_refresh_scenic_island_clearance)
+
+	hud.player_count_changed.connect(_on_player_count_changed)
+	hud.open_garage_pressed.connect(_open_garage)
+	hud.close_garage_pressed.connect(_return_to_menu)
+	hud.garage_slot_selected.connect(_on_garage_slot_selected)
+	hud.garage_appearance_changed.connect(_on_garage_appearance_changed)
+	hud.start_game_pressed.connect(_start_build_race_mode)
+	hud.start_quick_race_pressed.connect(_start_quick_race_mode)
+	hud.start_random_race_pressed.connect(_start_random_circuit_mode)
+	hud.start_parking_pressed.connect(func(): _start_parking_chaos_mode(true))
+	hud.start_cup_pressed.connect(_start_turbo_cup_mode)
+	hud.next_cup_act_pressed.connect(_advance_cup_act)
+	hud.season_changed.connect(_apply_season_theme)
+	hud.start_selected_mode_pressed.connect(_launch_mode_from_config)
+	hud.host_room_pressed.connect(_on_host_room_pressed)
+	hud.join_room_pressed.connect(_on_join_room_pressed)
+	hud.leave_room_pressed.connect(_on_leave_room_pressed)
+	hud.toggle_ready_pressed.connect(func(): net.toggle_local_ready())
+	hud.host_start_room_pressed.connect(func(): net.host_start_match())
+	hud.room_config_changed.connect(func(cfg: Dictionary): net.update_room_config(cfg))
+	hud.back_to_menu_pressed.connect(_return_to_menu)
+	hud.option_hovered.connect(_on_option_hovered)
+	hud.option_committed.connect(_on_option_committed)
+	hud.next_round_pressed.connect(_advance_to_next_round)
+	hud.next_series_track_pressed.connect(_advance_series_track)
+	hud.next_parkour_world_pressed.connect(_start_next_parkour_world)
+	hud.retry_round_pressed.connect(_start_race_countdown)
+	hud.continue_endless_pressed.connect(_continue_endless)
+	hud.new_match_pressed.connect(_start_build_race_mode)
+
+	hud.set_parkour_progress(progress.unlocked_worlds, progress.completed_worlds)
+	hud.update_room_state(net.room_slots, net.room_config, net.is_host)
+	_apply_season_theme("desierto")
+	_return_to_menu()
+
+
+func _init_racers() -> void:
+	racers.clear()
+	racers.append(car_p1)
+	for i in range(1, 4):
+		var extra_car := CAR_SCENE.instantiate() as CarController
+		extra_car.name = "Racer_%d" % (i + 1)
+		add_child(extra_car)
+		racers.append(extra_car)
+
+	var lane_offsets := [0.0, -1.35, 1.35, 0.45]
+	var skills := [1.0, 0.96, 0.92, 0.89]
+	for i in range(racers.size()):
+		var c := racers[i]
+		_apply_appearance_to_racer(i)
+		c.ai_lane_offset = lane_offsets[i]
+		c.ai_skill = skills[i]
+		c.rival_cars = racers
+		c.finished_track.connect(_on_car_finished)
+		c.fell_off.connect(_on_car_fell_off)
+		c.boosted.connect(_on_car_boosted)
+		c.bumped.connect(_on_car_bumped)
+		c.powerup_collected.connect(_on_powerup_collected)
+		c.powerup_used.connect(_on_powerup_used)
+		c.checkpoint_reached.connect(_on_car_checkpoint_reached)
+
+	_configure_roster()
+
+
+func _apply_appearance_to_racer(idx: int) -> void:
+	if idx < 0 or idx >= racers.size() or idx >= racer_appearances.size():
+		return
+	var app := racer_appearances[idx]
+	racers[idx].apply_full_appearance(
+		app["body"],
+		app["secondary"],
+		app["neon"],
+		app["rim"],
+		int(app.get("style", 0)) as CarVisualBase.BodyStyle,
+		int(app.get("wheels", 0)) as CarVisualBase.WheelStyle,
+		int(app.get("accessory", 0)) as CarVisualBase.RoofAccessory
+	)
+
+
+func _open_garage() -> void:
+	state = GameState.GARAGE
+	cup_active = false
+	if weather:
+		weather.stop_and_reset()
+	if ghost:
+		ghost.stop_all()
+	_set_all_controls(false)
+	_clear_parking_arena()
+	_clear_collapse_arena()
+	track_manager.reset_track()
+	_show_garage_turntable(true)
+	_on_garage_slot_selected(0)
+
+
+func _show_garage_turntable(show: bool) -> void:
+	if show and not is_instance_valid(_garage_turntable):
+		_garage_turntable = Node3D.new()
+		_garage_turntable.name = "GarageTurntable"
+		_garage_turntable.position = Vector3(0.0, 0.05, -7.2)
+		add_child(_garage_turntable)
+
+		var base_mat := StandardMaterial3D.new()
+		base_mat.albedo_color = Color("#1e293b")
+		base_mat.metallic = 0.55
+		base_mat.roughness = 0.28
+
+		var disk := MeshInstance3D.new()
+		var dc := CylinderMesh.new()
+		dc.top_radius = 3.2
+		dc.bottom_radius = 3.5
+		dc.height = 0.22
+		dc.radial_segments = 28
+		disk.mesh = dc
+		disk.material_override = base_mat
+		_garage_turntable.add_child(disk)
+
+		var holo_mat := VisualProps.make_emissive_mat(Color("#00f5d4"), 2.2, 0.15)
+		for r in [2.35, 3.15]:
+			var ring := MeshInstance3D.new()
+			var tor := TorusMesh.new()
+			tor.inner_radius = r - 0.07
+			tor.outer_radius = r
+			tor.rings = 32
+			tor.ring_segments = 8
+			ring.mesh = tor
+			ring.position.y = 0.14
+			ring.material_override = holo_mat
+			ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			_garage_turntable.add_child(ring)
+
+		# Vertical hologram projection ring around car (inspired by Image 2!)
+		var v_ring := MeshInstance3D.new()
+		var vt := TorusMesh.new()
+		vt.inner_radius = 2.65
+		vt.outer_radius = 2.72
+		vt.rings = 32
+		vt.ring_segments = 6
+		v_ring.mesh = vt
+		v_ring.position.y = 1.4
+		v_ring.rotation_degrees = Vector3(90.0, 20.0, 0.0)
+		var v_mat := StandardMaterial3D.new()
+		v_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		v_mat.albedo_color = Color(0.0, 0.96, 0.83, 0.45)
+		v_mat.emission_enabled = true
+		v_mat.emission = Color("#00f5d4")
+		v_mat.emission_energy_multiplier = 1.8
+		v_ring.material_override = v_mat
+		v_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_garage_turntable.add_child(v_ring)
+
+	if is_instance_valid(_garage_turntable):
+		_garage_turntable.visible = show
+
+
+func _on_garage_slot_selected(slot_idx: int) -> void:
+	var idx := clampi(slot_idx, 0, 1)
+	for i in range(racers.size()):
+		racers[i].visible = (i == idx)
+	racers[idx].reset_to_transform(Transform3D(Basis.IDENTITY, Vector3(0.0, 0.65, -7.2)))
+	_apply_appearance_to_racer(idx)
+	cam.garage_target = racers[idx]
+	cam.mode = GameCamera.CamMode.GARAGE
+	hud.show_garage(idx, racer_appearances[idx])
+
+
+func _on_garage_appearance_changed(slot_idx: int, appearance: Dictionary) -> void:
+	var idx := clampi(slot_idx, 0, 1)
+	racer_appearances[idx] = appearance.duplicate()
+	_apply_appearance_to_racer(idx)
+
+
+func _on_player_count_changed(count: int) -> void:
+	human_player_count = clampi(count, 1, 2)
+	_configure_roster()
+
+
+func _get_local_car() -> CarController:
+	if net != null and net.is_online and net.my_slot_index >= 0 and net.my_slot_index < racers.size():
+		return racers[net.my_slot_index]
+	return car_p1
+
+
+func _configure_roster() -> void:
+	if net != null and net.is_online:
+		var my_idx := clampi(net.my_slot_index, 0, racers.size() - 1)
+		for i in range(racers.size()):
+			var c := racers[i]
+			var s: Dictionary = net.room_slots[i] if i < net.room_slots.size() else {}
+			c.player_name = str(s.get("name", "Piloto %d" % (i + 1)))
+			var app_dict: Variant = s.get("appearance", {})
+			if app_dict is Dictionary and not (app_dict as Dictionary).is_empty():
+				racer_appearances[i] = (app_dict as Dictionary).duplicate()
+				_apply_appearance_to_racer(i)
+
+			var peer_id := int(s.get("peer_id", 0))
+			if i == my_idx:
+				c.control_type = CarController.ControlType.PLAYER_1
+				c.solo_player_all_keys = true
+			elif peer_id == 0 and net.is_host:
+				c.control_type = CarController.ControlType.BOT
+			else:
+				c.control_type = CarController.ControlType.REMOTE
+
+		var my_car := racers[my_idx]
+		cam.race_target = my_car
+		cam.race_targets = [my_car]
+		return
+
+	var names_1p := ["Jugador 1", "Bot Azul", "Bot Amarillo", "Bot Morado"]
+	var names_2p := ["Jugador 1", "Jugador 2", "Bot Amarillo", "Bot Morado"]
+
+	var human_targets: Array[CarController] = []
+	for i in range(racers.size()):
+		var c := racers[i]
+		if i == 0:
+			c.control_type = CarController.ControlType.PLAYER_1
+			c.solo_player_all_keys = (human_player_count == 1)
+			c.player_name = names_1p[0]
+			human_targets.append(c)
+		elif i == 1 and human_player_count == 2:
+			c.control_type = CarController.ControlType.PLAYER_2
+			c.player_name = names_2p[1]
+			human_targets.append(c)
+		else:
+			c.control_type = CarController.ControlType.BOT
+			c.player_name = names_1p[i] if human_player_count == 1 else names_2p[i]
+
+	cam.race_target = car_p1
+	cam.race_targets = human_targets
+
+
+func _physics_process(delta: float) -> void:
+	if net == null or not net.is_online:
+		return
+	if state != GameState.RACE and state != GameState.PARKING_ACTIVE and state != GameState.COLLAPSE_ACTIVE:
+		return
+	_net_sync_accum += delta
+	if _net_sync_accum < 0.04:
+		return
+	_net_sync_accum = 0.0
+
+	var my_idx := clampi(net.my_slot_index, 0, racers.size() - 1)
+	var my_car := racers[my_idx]
+	net.broadcast_car_state(my_idx, my_car.global_position, my_car.rotation.y, my_car.velocity, my_car._steer_input, my_car.is_drifting, my_car.boost_timer > 0.0)
+
+	if net.is_host:
+		for i in range(racers.size()):
+			var c := racers[i]
+			if c.control_type == CarController.ControlType.BOT:
+				net.broadcast_car_state(i, c.global_position, c.rotation.y, c.velocity, c._steer_input, c.is_drifting, c.boost_timer > 0.0)
+
+
+func _on_host_room_pressed(p_name: String, port: int) -> void:
+	net.host_room(p_name, racer_appearances[0], port)
+
+
+func _on_join_room_pressed(ip: String, p_name: String, port: int) -> void:
+	net.join_room(ip, p_name, racer_appearances[0], port)
+
+
+func _on_leave_room_pressed() -> void:
+	net.leave_room()
+	_configure_roster()
+
+
+func _on_net_room_state_changed(slots: Array[Dictionary], cfg: Dictionary, is_host_flag: bool) -> void:
+	hud.update_room_state(slots, cfg, is_host_flag)
+	var room_season: String = str(cfg.get("season", active_season))
+	if room_season != active_season:
+		_apply_season_theme(room_season)
+
+
+func _on_net_connection_status_changed(status_text: String, connected: bool, is_host_flag: bool) -> void:
+	hud.update_room_status(status_text, connected, is_host_flag)
+	if not connected and state != GameState.MENU and state != GameState.GARAGE:
+		_return_to_menu()
+
+
+func _on_net_match_start_requested(cfg: Dictionary) -> void:
+	_launch_mode_from_config(cfg)
+
+
+func _on_net_car_state_received(slot_idx: int, pos: Vector3, rot_y: float, vel: Vector3, steer: float, drifting: bool, boosting: bool) -> void:
+	if slot_idx < 0 or slot_idx >= racers.size():
+		return
+	var c := racers[slot_idx]
+	if c.control_type == CarController.ControlType.REMOTE:
+		c.apply_remote_state(pos, rot_y, vel, steer, drifting, boosting)
+
+
+func _on_net_powerup_used(slot_idx: int, item_id: String) -> void:
+	if slot_idx < 0 or slot_idx >= racers.size():
+		return
+	var c := racers[slot_idx]
+	if c.control_type != CarController.ControlType.REMOTE:
+		return
+	match item_id:
+		"shield":
+			c.shield_timer = 5.0
+		"shockwave":
+			c._spawn_shockwave_ring()
+			sfx.play("shockwave")
+			var local_car := _get_local_car()
+			var diff := local_car.global_position - c.global_position
+			diff.y = 0.0
+			var dist := diff.length()
+			if dist < 9.5 and not local_car.has_fallen:
+				var dir := diff.normalized() if dist > 0.05 else Vector3.RIGHT
+				var strength := lerpf(24.0, 12.0, dist / 9.5)
+				local_car.apply_knockback(dir * strength + Vector3(0.0, 5.5, 0.0))
+
+
+func _on_net_build_piece_committed(piece_id: String) -> void:
+	if net == null or not net.is_online or net.is_host:
+		return
+	track_manager.commit_piece(piece_id)
+	sfx.play("place")
+	_online_client_pieces_received += 1
+	if state == GameState.BOT_BUILD and _online_client_pieces_received >= build_pick_total:
+		_start_race_countdown()
+
+
+func _launch_mode_from_config(cfg: Dictionary) -> void:
+	var sea: String = str(cfg.get("season", active_season))
+	_apply_season_theme(sea)
+	var mode_id: String = str(cfg.get("mode", "random_circuit"))
+	match mode_id:
+		"turbo_cup":
+			_start_turbo_cup_mode(cfg)
+		"random_circuit":
+			cup_active = false
+			_start_random_circuit_mode(cfg)
+		"build_race":
+			cup_active = false
+			_start_build_race_mode()
+		"mega_circuit":
+			cup_active = false
+			_start_quick_race_mode()
+		"parking_chaos":
+			cup_active = false
+			_start_parking_chaos_mode(true)
+		"gta_parkour":
+			cup_active = false
+			_start_gta_parkour_mode(cfg)
+		_:
+			cup_active = false
+			_start_random_circuit_mode(cfg)
+
+
+func _apply_season_theme(season_id: String) -> void:
+	season_id = WeatherDirector.normalize_theme_id(season_id)
+	active_season = season_id
+	TrackPiece.set_theme_materials(season_id)
+	if weather:
+		weather.set_season(season_id, false)
+
+	var rock_c := Color("#8c6d53")
+	var grass_c := Color("#66cc44")
+	var foliage_c := Color("#4eb832")
+	var ocean_c := Color("#167fa8")
+	var ocean_em := Color.BLACK
+	var ocean_em_e := 0.0
+	var cloud_c := Color("#ffffff")
+	var cloud_em := Color("#ffeef4")
+	var show_clouds := true
+	var show_balloons := false
+	var show_space := false
+
+	match season_id:
+		"hielo":
+			rock_c = Color("#5b8fb9")
+			grass_c = Color("#bae6fd")
+			foliage_c = Color("#7dd3fc")
+			ocean_c = Color("#0c4a6e")
+			ocean_em = Color("#38bdf8")
+			ocean_em_e = 0.20
+			cloud_c = Color("#e0f2fe")
+			cloud_em = Color("#bae6fd")
+		"hierba":
+			rock_c = Color("#7f6148")
+			grass_c = Color("#5cd63c")
+			foliage_c = Color("#38a828")
+			ocean_c = Color("#2e9c4a")
+			cloud_c = Color("#ffffff")
+			cloud_em = Color("#e8ffe8")
+			show_balloons = true
+		"nieve":
+			rock_c = Color("#64748b")
+			grass_c = Color("#f1f5f9")
+			foliage_c = Color("#dbeafe")
+			ocean_c = Color("#cbd5e1")
+			ocean_em = Color("#e0f2fe")
+			ocean_em_e = 0.14
+			cloud_c = Color("#f8fafc")
+			cloud_em = Color("#e0f2fe")
+		"forestal":
+			rock_c = Color("#5c4738")
+			grass_c = Color("#3b7a38")
+			foliage_c = Color("#255c2e")
+			ocean_c = Color("#1e462a")
+			cloud_c = Color("#e2f0e0")
+			cloud_em = Color("#c2dec0")
+		"lava":
+			rock_c = Color("#292524")
+			grass_c = Color("#442929")
+			foliage_c = Color("#b91c1c")
+			ocean_c = Color("#ff4500")
+			ocean_em = Color("#ff5500")
+			ocean_em_e = 1.95
+			cloud_c = Color("#3f2727")
+			cloud_em = Color("#dc2626")
+		"agua":
+			rock_c = Color("#c8a97e")
+			grass_c = Color("#34d399")
+			foliage_c = Color("#10b981")
+			ocean_c = Color("#06b6d4")
+			ocean_em = Color("#22d3ee")
+			ocean_em_e = 0.48
+			cloud_c = Color("#ffffff")
+			cloud_em = Color("#cffafe")
+			show_balloons = true
+		"cielo":
+			rock_c = Color("#8c6d53")
+			grass_c = Color("#74c947")
+			foliage_c = Color("#4eb832")
+			ocean_c = Color("#0284c7")
+			cloud_c = Color("#ffffff")
+			cloud_em = Color("#fff4d6")
+			show_balloons = true
+		"futurista":
+			rock_c = Color("#1e1b4b")
+			grass_c = Color("#312e81")
+			foliage_c = Color("#00f5d4")
+			ocean_c = Color("#0f172a")
+			ocean_em = Color("#6366f1")
+			ocean_em_e = 0.55
+			cloud_c = Color("#312e81")
+			cloud_em = Color("#ec4899")
+			show_clouds = false
+		"desierto":
+			rock_c = Color("#b45309")
+			grass_c = Color("#e8a85c")
+			foliage_c = Color("#589c32")
+			ocean_c = Color("#f09866")
+			ocean_em = Color("#ff8a5b")
+			ocean_em_e = 0.28
+			cloud_c = Color("#ffd4b8")
+			cloud_em = Color("#ff7e6b")
+		"espacio":
+			rock_c = Color("#2e1065")
+			grass_c = Color("#4c1d95")
+			foliage_c = Color("#c084fc")
+			ocean_c = Color("#050312")
+			ocean_em = Color("#581c87")
+			ocean_em_e = 0.35
+			cloud_c = Color("#3b0764")
+			cloud_em = Color("#a855f7")
+			show_clouds = false
+			show_space = true
+
+	if _scenic_rock_mat:
+		_scenic_rock_mat.albedo_color = rock_c
+	if _scenic_grass_mat:
+		_scenic_grass_mat.albedo_color = grass_c
+	if _scenic_foliage_mat:
+		_scenic_foliage_mat.albedo_color = foliage_c
+	if _scenic_ocean_mat:
+		_scenic_ocean_mat.albedo_color = ocean_c
+		_scenic_ocean_mat.emission_enabled = ocean_em_e > 0.0
+		_scenic_ocean_mat.emission = ocean_em
+		_scenic_ocean_mat.emission_energy_multiplier = ocean_em_e
+	if _scenic_cloud_mat:
+		_scenic_cloud_mat.albedo_color = cloud_c
+		_scenic_cloud_mat.emission = cloud_em
+	if is_instance_valid(_scenic_clouds_root):
+		_scenic_clouds_root.visible = show_clouds
+	if is_instance_valid(_scenic_balloons_root):
+		_scenic_balloons_root.visible = show_balloons
+	if is_instance_valid(_space_decor_root):
+		_space_decor_root.visible = show_space
+	if is_instance_valid(track_manager) and not track_manager.placed_pieces.is_empty():
+		track_manager.refresh_biome_scenery()
+
+
+func _on_weather_changed(_w_state: WeatherDirector.WeatherState, label_text: String, accent: Color) -> void:
+	hud.update_weather_badge(label_text, accent)
+	if state == GameState.RACE or state == GameState.COLLAPSE_ACTIVE:
+		hud.show_toast(label_text, accent)
+
+
+func _on_thunder_flash() -> void:
+	if state == GameState.RACE or state == GameState.COLLAPSE_ACTIVE:
+		sfx.play("shockwave")
+		cam.add_shake(0.28)
+
+
+func _reset_scores() -> void:
+	scores.clear()
+	for c in racers:
+		scores[c] = 0
+
+
+func _process(delta: float) -> void:
+	if state == GameState.MENU and weather:
+		weather.update_weather(delta, Vector3(0.0, 2.0, -8.0), [], null, false)
+	if state == GameState.RACE:
+		race_elapsed += delta
+		# Track each car's latest safe piece on the road for instant checkpoint respawn
+		for c in racers:
+			if not c.has_fallen and not c.has_finished and c.is_on_floor():
+				var p_idx := track_manager.get_nearest_piece_index(c.global_position)
+				if p_idx > c.safe_piece_idx and p_idx <= c.safe_piece_idx + 2:
+					c.safe_piece_idx = p_idx
+
+		var local_car := _get_local_car()
+		if is_instance_valid(_scenic_ocean_mesh):
+			_scenic_ocean_mesh.global_position = Vector3(local_car.global_position.x, -48.0, local_car.global_position.z)
+		if is_instance_valid(_space_decor_root) and _space_decor_root.visible:
+			_space_decor_root.global_position = Vector3(local_car.global_position.x * 0.88, 0.0, local_car.global_position.z * 0.88)
+		if weather:
+			weather.update_weather(delta, local_car.global_position, racers, track_manager, active_mode != GameMode.BUILD_RACE and active_mode != GameMode.GTA_PARKOUR)
+		if ghost:
+			ghost.step(delta, local_car)
+		var progress := track_manager.get_progress_ratio(local_car.global_position)
+		if active_mode == GameMode.GTA_PARKOUR:
+			hud.update_parkour_stats(maxi(0, local_car.last_checkpoint_idx), parkour_total_checkpoints, local_car.parkour_falls, race_elapsed, progress)
+		else:
+			hud.update_top_stats(current_round, active_max_rounds, endless_mode, track_manager.get_track_piece_count(), _get_lead_score(), race_elapsed, progress)
+		hud.update_telemetry(local_car.current_speed_kmh, local_car.boost_timer > 0.0, local_car.is_drifting, local_car.drift_charge >= 0.55, local_car.is_on_ice)
+		var is_local_2p := (human_player_count == 2 and (net == null or not net.is_online))
+		hud.update_item_hud(local_car.held_item, racers[1].held_item, is_local_2p)
+
+		if race_finish_grace > 0.0:
+			race_finish_grace -= delta
+			if race_finish_grace <= 0.0:
+				_conclude_race_round()
+
+		if Input.is_action_just_pressed("restart_round"):
+			if active_mode == GameMode.GTA_PARKOUR:
+				local_car.parkour_falls += 1
+				local_car.safe_piece_idx = local_car.last_checkpoint_piece_idx
+				var wp_cp := track_manager.get_waypoint_index_for_piece(local_car.last_checkpoint_piece_idx)
+				local_car.respawn_on_track(local_car.last_checkpoint_transform, wp_cp)
+				local_car.controls_enabled = true
+				cam.snap_to_target(local_car.global_position)
+				if local_car.has_checkpoint:
+					hud.show_toast("🚩 Reapareciendo en Checkpoint %d / %d" % [local_car.last_checkpoint_idx, parkour_total_checkpoints], Color("#38bdf8"))
+				else:
+					hud.show_toast("🚩 Reapareciendo en la salida", Color("#38bdf8"))
+			else:
+				var t := track_manager.get_piece_respawn_transform(local_car.safe_piece_idx, 0.0)
+				local_car.respawn_on_track(t, track_manager.get_waypoint_index_for_piece(local_car.safe_piece_idx))
+				local_car.controls_enabled = true
+				cam.snap_to_target(local_car.global_position)
+
+	elif state == GameState.PARKING_ACTIVE:
+		parking_time_left = maxf(0.0, parking_time_left - delta)
+		var claimed := parking_arena.get_claimed_count() if is_instance_valid(parking_arena) else 0
+		var total_spots := parking_arena.spots.size() if is_instance_valid(parking_arena) else 8
+		hud.update_parking_stats(claimed, total_spots, _get_lead_score(), parking_time_left)
+
+		var local_car := _get_local_car()
+		var is_local_2p := (human_player_count == 2 and (net == null or not net.is_online))
+		var human_spot: ParkingSpot = null
+		if is_instance_valid(parking_arena):
+			human_spot = parking_arena.get_active_parking_spot_for(local_car)
+			if human_spot == null and is_local_2p:
+				human_spot = parking_arena.get_active_parking_spot_for(racers[1])
+		hud.update_parking_lock(human_spot)
+		hud.update_telemetry(local_car.current_speed_kmh, local_car.boost_timer > 0.0, local_car.is_drifting, local_car.drift_charge >= 0.55, local_car.is_on_ice)
+		hud.update_item_hud(local_car.held_item, racers[1].held_item, is_local_2p)
+
+		if Input.is_action_just_pressed("restart_round") and is_instance_valid(parking_arena):
+			var sp_idx := clampi(racers.find(local_car), 0, 3)
+			local_car.reset_to_transform(parking_arena.get_spawn_transforms()[sp_idx])
+			local_car.controls_enabled = true
+
+		if parking_time_left <= 0.0:
+			_finish_parking_competition()
+
+	elif state == GameState.COLLAPSE_ACTIVE:
+		collapse_elapsed += delta
+		var local_car := _get_local_car()
+		var safe_pos := collapse_arena.get_safe_center_pos() if is_instance_valid(collapse_arena) else Vector3.ZERO
+		var alive_cnt := 0
+		for c in racers:
+			if not c.has_fallen:
+				alive_cnt += 1
+				c.ai_collapse_safe_pos = safe_pos
+		var tiles_left := collapse_arena.get_intact_count() if is_instance_valid(collapse_arena) else 0
+		if weather:
+			weather.update_weather(delta, local_car.global_position, racers, null, false)
+		hud.update_collapse_stats(alive_cnt, tiles_left, _get_lead_score(), collapse_elapsed)
+		hud.update_telemetry(local_car.current_speed_kmh, local_car.boost_timer > 0.0, local_car.is_drifting, local_car.drift_charge >= 0.55, local_car.is_on_ice)
+
+
+func _return_to_menu() -> void:
+	state = GameState.MENU
+	cup_active = false
+	if weather:
+		weather.stop_and_reset()
+	if ghost:
+		ghost.stop_all()
+	_show_garage_turntable(false)
+	_set_all_controls(false)
+	_clear_parking_arena()
+	_clear_collapse_arena()
+	track_manager.reset_track()
+	_place_racers_on_grid(track_manager.get_spawn_transforms())
+	cam.mode = GameCamera.CamMode.TITLE
+	hud.show_title_screen()
+
+
+# =========================================================================
+# MODE 1: CONSTRUYE Y CORRE (4 AUTOS)
+# =========================================================================
+
+func _start_turbo_cup_mode(cfg: Dictionary = {}) -> void:
+	cup_active = true
+	cup_act = 1
+	active_mode = GameMode.TURBO_CUP
+	_show_garage_turntable(false)
+	_configure_roster()
+	_reset_scores()
+	_clear_parking_arena()
+	_clear_collapse_arena()
+	current_round = 1
+	endless_mode = false
+
+	var seed_val := int(cfg.get("seed", 0))
+	var sea: String = str(cfg.get("season", active_season))
+	_apply_season_theme(sea)
+	current_random_seed = track_manager.generate_random_circuit(24, "balanced", seed_val, active_season)
+	hud.show_toast("👑 COPA TURBO CHAOS (%s) — ACTO 1/3 · Semilla #%d" % [weather.get_season_badge_text(), current_random_seed], Color("#ffd166"))
+	_start_race_countdown()
+
+
+func _advance_cup_act() -> void:
+	if not cup_active:
+		_return_to_menu()
+		return
+	if cup_act == 1:
+		cup_act = 2
+		_start_parking_chaos_mode(false)
+	elif cup_act == 2:
+		cup_act = 3
+		_start_collapse_final_act()
+	else:
+		_start_turbo_cup_mode()
+
+
+func _start_random_circuit_mode(cfg: Dictionary = {}) -> void:
+	active_mode = GameMode.RANDOM_CIRCUIT
+	_show_garage_turntable(false)
+	_configure_roster()
+	_reset_scores()
+	_clear_parking_arena()
+	_clear_collapse_arena()
+	current_round = 1
+	endless_mode = false
+
+	var length_val := int(cfg.get("length", last_random_config.get("length", 24)))
+	var tracks_val := clampi(int(cfg.get("tracks", last_random_config.get("tracks", 3))), 1, 10)
+	var style_val: String = str(cfg.get("style", last_random_config.get("style", "balanced")))
+	var sea: String = str(cfg.get("season", active_season))
+	_apply_season_theme(sea)
+	var seed_val := int(cfg.get("seed", 0))
+	active_max_rounds = tracks_val
+	last_random_config = {"length": length_val, "tracks": tracks_val, "style": style_val, "season": active_season, "seed": seed_val}
+
+	current_random_seed = track_manager.generate_random_circuit(length_val, style_val, seed_val, active_season)
+	hud.show_toast("🏁 PISTA %d / %d · %s · %d tramos" % [current_round, active_max_rounds, weather.get_season_badge_text(), track_manager.get_track_piece_count()], weather.get_season_accent_color())
+	_start_race_countdown()
+
+
+func _advance_series_track() -> void:
+	if active_mode != GameMode.RANDOM_CIRCUIT:
+		_return_to_menu()
+		return
+	current_round += 1
+	var length_val := int(last_random_config.get("length", 24))
+	var style_val: String = str(last_random_config.get("style", "balanced"))
+	var base_seed := int(last_random_config.get("seed", 0))
+	var next_seed := (base_seed + current_round - 1) if base_seed != 0 else 0
+	current_random_seed = track_manager.generate_random_circuit(length_val, style_val, next_seed, active_season)
+	hud.show_toast("🏁 PISTA %d / %d · %s · Semilla #%d" % [current_round, active_max_rounds, weather.get_season_badge_text(), current_random_seed], weather.get_season_accent_color())
+	_start_race_countdown()
+
+
+func _start_quick_race_mode() -> void:
+	active_mode = GameMode.QUICK_RACE
+	_show_garage_turntable(false)
+	_configure_roster()
+	_reset_scores()
+	_clear_parking_arena()
+	current_round = 1
+	endless_mode = false
+	# 28-piece Grand Mega Stunt Circuit featuring 360° Loops, Elevated Spirals, Climbs/Drops, Long & L-Turns!
+	var circuit: Array[String] = [
+		"straight",
+		"loop_360",
+		"straight",
+		"long_curve_right",
+		"ramp_up",
+		"crusher_zone",
+		"ramp_down",
+		"sharp_l_left",
+		"split_jump",
+		"chicane_slalom",
+		"spiked_drum",
+		"long_curve_left",
+		"ice_zone",
+		"spiral_climb_right",
+		"piston_hazard",
+		"ramp_down",
+		"turn_right",
+		"boost_strip",
+		"stunt_steps",
+		"sweeper_hazard",
+		"sharp_l_right",
+		"narrow_bridge",
+		"loop_360",
+		"split_jump",
+		"turn_left",
+		"pinball_alley",
+		"turbine_launcher",
+		"stunt_steps",
+	]
+	# Adapt signature sections of the Mega Circuit to the chosen Theme!
+	match active_season:
+		"hielo", "nieve":
+			circuit[5] = "ice_zone"
+			circuit[14] = "ice_zone"
+			circuit[19] = "ice_zone"
+		"espacio":
+			circuit[8] = "space_portal_jump"
+			circuit[18] = "space_portal_jump"
+			circuit[25] = "space_portal_jump"
+		"futurista":
+			circuit[8] = "space_portal_jump"
+			circuit[17] = "boost_strip"
+			circuit[22] = "loop_360"
+		"lava":
+			circuit[5] = "spiked_drum"
+			circuit[14] = "crusher_zone"
+			circuit[22] = "loop_360"
+		"agua":
+			circuit[5] = "twin_bridge"
+			circuit[12] = "boost_strip"
+			circuit[21] = "twin_bridge"
+	track_manager.build_preset_circuit(circuit)
+	_start_race_countdown()
+
+
+func _start_next_parkour_world(world_id: String) -> void:
+	if world_id == "":
+		_return_to_menu()
+		return
+	_start_gta_parkour_mode({"season": world_id})
+
+
+func _start_gta_parkour_mode(cfg: Dictionary = {}) -> void:
+	var sea: String = WeatherDirector.normalize_theme_id(str(cfg.get("season", active_season)))
+	if progress and not progress.is_world_unlocked(sea):
+		var req := progress.get_required_world_label(sea)
+		hud.show_toast("🔒 Supera primero %s en equipo para desbloquear este mundo" % req, Color("#fb923c"))
+		return
+	active_mode = GameMode.GTA_PARKOUR
+	_show_garage_turntable(false)
+	_configure_roster()
+	_reset_scores()
+	_clear_parking_arena()
+	_clear_collapse_arena()
+	current_round = 1
+	endless_mode = false
+	_apply_season_theme(sea)
+	parkour_total_checkpoints = track_manager.build_gta_parkour_circuit(active_season)
+	hud.show_toast("🎢 PARKOUR · %s · %d CP · [Shift/F] Salto · [R] Respawn" % [weather.get_season_badge_text(), parkour_total_checkpoints], Color("#f472b6"))
+	_start_race_countdown()
+
+
+func _start_build_race_mode() -> void:
+	active_mode = GameMode.BUILD_RACE
+	_show_garage_turntable(false)
+	_configure_roster()
+	_reset_scores()
+	_clear_parking_arena()
+	current_round = 1
+	endless_mode = false
+	race_elapsed = 0.0
+	track_manager.reset_track()
+	_place_racers_on_grid(track_manager.get_spawn_transforms())
+	_set_all_controls(false)
+	_refresh_leaderboard()
+	_begin_build_phase()
+
+
+func _begin_build_phase() -> void:
+	state = GameState.BUILD
+	_set_all_controls(false)
+	_place_racers_on_grid(track_manager.get_spawn_transforms())
+	cam.mode = GameCamera.CamMode.BUILD
+
+	# Build turn order: all 4 racers add 1 piece per round (4 new pieces/round for long, thrilling tracks!)
+	build_queue.clear()
+	_online_client_pieces_received = 0
+	if net != null and net.is_online and not net.is_host:
+		state = GameState.BOT_BUILD
+		build_pick_total = 4
+		hud.hide_build_panel()
+		cam.build_focus = track_manager.get_build_focus_position()
+		hud.show_toast("🏗️ Esperando a que el Anfitrión construya los 4 tramos...", Color("#38bdf8"))
+		return
+	build_queue = [racers[0], racers[1], racers[2], racers[3]]
+
+	build_pick_total = build_queue.size()
+	build_pick_idx = 0
+	_advance_build_queue()
+
+
+func _advance_build_queue() -> void:
+	if build_queue.is_empty():
+		_start_race_countdown()
+		return
+
+	active_builder = build_queue.pop_front()
+	build_pick_idx += 1
+
+	if active_builder.is_human():
+		state = GameState.BUILD
+		current_draft = track_manager.get_draft_options(3)
+		hud.update_top_stats(current_round, active_max_rounds, endless_mode, track_manager.get_track_piece_count(), _get_lead_score(), 0.0, 0.0)
+		hud.show_build_phase(current_round, MAX_ROUNDS, endless_mode, active_builder.player_name, active_builder.car_color, build_pick_idx, build_pick_total, current_draft)
+		cam.build_focus = track_manager.get_build_focus_position()
+	else:
+		state = GameState.BOT_BUILD
+		hud.hide_build_panel()
+		_run_bot_build_turn(active_builder)
+
+
+func _run_bot_build_turn(bot: CarController) -> void:
+	var options := track_manager.get_draft_options(4)
+	var chosen_id := ""
+	var chosen_name := ""
+	for opt in options:
+		if opt.get("valid", false):
+			chosen_id = opt["id"]
+			chosen_name = opt["name"]
+			break
+
+	if chosen_id != "":
+		track_manager.show_ghost(chosen_id)
+		cam.build_focus = track_manager.get_build_focus_position()
+		hud.show_toast("🤖 %s está colocando: %s..." % [bot.player_name, chosen_name], bot.car_color.lightened(0.2))
+		await get_tree().create_timer(0.75).timeout
+		if state != GameState.BOT_BUILD:
+			return
+		track_manager.commit_piece(chosen_id)
+		if net != null and net.is_online and net.is_host:
+			net.broadcast_build_piece(chosen_id)
+		sfx.play("place")
+		await get_tree().create_timer(0.45).timeout
+		if state != GameState.BOT_BUILD:
+			return
+
+	_advance_build_queue()
+
+
+func _on_option_hovered(index: int) -> void:
+	if state != GameState.BUILD:
+		return
+	if index < 0 or index >= current_draft.size():
+		return
+	var piece_id: String = current_draft[index]["id"]
+	track_manager.show_ghost(piece_id)
+	cam.build_focus = track_manager.get_build_focus_position()
+
+
+func _on_option_committed(index: int) -> void:
+	if state != GameState.BUILD:
+		return
+	if index < 0 or index >= current_draft.size():
+		return
+	var piece_id: String = current_draft[index]["id"]
+	if not track_manager.commit_piece(piece_id):
+		cam.add_shake(0.25)
+		return
+	if net != null and net.is_online and net.is_host:
+		net.broadcast_build_piece(piece_id)
+	sfx.play("place")
+	_advance_build_queue()
+
+
+func _start_race_countdown() -> void:
+	state = GameState.COUNTDOWN
+	track_manager.clear_ghost()
+	race_elapsed = 0.0
+	race_finish_grace = -1.0
+	round_finish_order.clear()
+
+	_place_racers_on_grid(track_manager.get_spawn_transforms())
+	_set_all_controls(false)
+	for c in racers:
+		c.ai_mode = "race"
+		c.ai_waypoints = track_manager.all_world_waypoints.duplicate()
+		c.ai_waypoint_idx = 0
+
+	var is_local_2p_cam := (human_player_count == 2 and (net == null or not net.is_online))
+	cam.mode = GameCamera.CamMode.RACE if is_local_2p_cam else GameCamera.CamMode.PARKOUR_CHASE
+	cam.snap_to_target(_get_local_car().global_position)
+	hud.update_top_stats(current_round, active_max_rounds, endless_mode, track_manager.get_track_piece_count(), _get_lead_score(), 0.0, 0.0)
+	hud.update_telemetry(0.0, false, false, false, false)
+	_refresh_leaderboard()
+
+	_run_countdown_sequence(GameState.RACE, "¡A CORRER!")
+
+
+func _on_car_finished(c: CarController) -> void:
+	if state != GameState.RACE or (active_mode != GameMode.BUILD_RACE and active_mode != GameMode.QUICK_RACE and active_mode != GameMode.RANDOM_CIRCUIT and active_mode != GameMode.TURBO_CUP and active_mode != GameMode.GTA_PARKOUR):
+		return
+	if round_finish_order.has(c):
+		return
+
+	if c == _get_local_car() and _local_finish_time < 0.0:
+		_local_finish_time = race_elapsed
+		if ghost and (active_mode == GameMode.RANDOM_CIRCUIT or active_mode == GameMode.QUICK_RACE or active_mode == GameMode.TURBO_CUP):
+			var rec := ghost.finish_run(_local_finish_time)
+			if bool(rec.get("is_new_record", false)):
+				_last_record_line = "🔥 ¡NUEVO RÉCORD DE SEMILLA: %.2fs! (Fantasma guardado)" % _local_finish_time
+				hud.show_toast("🔥 ¡NUEVO RÉCORD: %.2fs!" % _local_finish_time, Color("#00f5d4"))
+			else:
+				var best_t := float(rec.get("best_time", -1.0))
+				_last_record_line = "⏱ Tu tiempo: %.2fs  •  👑 Récord: %.2fs" % [_local_finish_time, best_t] if best_t > 0.0 else "⏱ Tu tiempo: %.2fs" % _local_finish_time
+
+	round_finish_order.append(c)
+	var rank_idx := round_finish_order.size() - 1
+	var pts := FINISH_POINTS[rank_idx] if rank_idx < FINISH_POINTS.size() else 20
+	scores[c] = int(scores.get(c, 0)) + pts
+	c.controls_enabled = false
+
+	sfx.play("win" if rank_idx == 0 else "park", 0.0)
+	hud.show_toast("🏁 %d° %s  +%d pts!" % [rank_idx + 1, c.player_name, pts], c.car_color.lightened(0.2))
+	_refresh_leaderboard()
+
+	_check_race_round_over()
+
+
+func _check_race_round_over() -> void:
+	if state != GameState.RACE:
+		return
+
+	# Rule: once N-1 racers (e.g. 3 of 4) have crossed the finish line, last place is already decided!
+	if round_finish_order.size() >= racers.size() - 1:
+		for c in racers:
+			if not round_finish_order.has(c):
+				round_finish_order.append(c)
+				var last_idx := round_finish_order.size() - 1
+				var pts := FINISH_POINTS[last_idx] if last_idx < FINISH_POINTS.size() else 20
+				scores[c] = int(scores.get(c, 0)) + pts
+		_conclude_race_round()
+		return
+
+	# If ALL human players have already finished, start a polite 7s timer so bots don't stall forever
+	var humans_still_racing := 0
+	for c in racers:
+		if c.is_human() and not c.has_finished:
+			humans_still_racing += 1
+	if humans_still_racing == 0 and race_finish_grace < 0.0:
+		race_finish_grace = 7.0
+
+
+func _assign_remaining_finish_positions() -> void:
+	var unfinished: Array[CarController] = []
+	for c in racers:
+		if is_instance_valid(c) and not round_finish_order.has(c):
+			unfinished.append(c)
+	if unfinished.is_empty():
+		return
+	unfinished.sort_custom(func(a: CarController, b: CarController) -> bool:
+		var pa := track_manager.get_progress_ratio(a.global_position)
+		var pb := track_manager.get_progress_ratio(b.global_position)
+		if not is_equal_approx(pa, pb):
+			return pa > pb
+		return a.safe_piece_idx > b.safe_piece_idx
+	)
+	for c in unfinished:
+		round_finish_order.append(c)
+		var rank_idx := round_finish_order.size() - 1
+		var pts := FINISH_POINTS[rank_idx] if rank_idx < FINISH_POINTS.size() else 20
+		scores[c] = int(scores.get(c, 0)) + pts
+
+
+func _conclude_race_round() -> void:
+	if state != GameState.RACE:
+		return
+	_assign_remaining_finish_positions()
+	state = GameState.ROUND_END
+	if weather:
+		weather.stop_and_reset()
+	if ghost:
+		ghost.stop_all()
+	_set_all_controls(false)
+	_refresh_leaderboard()
+
+	var lines := PackedStringArray()
+	if round_finish_order.is_empty():
+		lines.append("¡Nadie llegó a la meta en esta ronda!")
+	else:
+		var medals := ["🥇 1°", "🥈 2°", "🥉 3°", "4°"]
+		lines.append("--- PUNTOS DE ESTA CARRERA ---")
+		for i in range(round_finish_order.size()):
+			var c := round_finish_order[i]
+			var pts := FINISH_POINTS[i] if i < FINISH_POINTS.size() else 20
+			var total_pts := int(scores.get(c, 0))
+			var m_lbl: String = medals[i] if i < medals.size() else ("%d°" % (i + 1))
+			lines.append("%s %s   +%d pts   (Acumulado: %d pts)" % [m_lbl, c.player_name, pts, total_pts])
+
+	lines.append("")
+	lines.append("--- TABLA GENERAL ACUMULADA ---")
+	lines.append(_format_podium_text())
+
+	if cup_active and cup_act == 1:
+		hud.show_cup_act_result(1, "🅿️ Acto 2: Parqueo Caótico (Arena)", "\n".join(lines))
+	elif active_mode == GameMode.GTA_PARKOUR:
+		var sorted := _get_sorted_racers()
+		var local_c := _get_local_car()
+		var team_finished := false
+		for r in racers:
+			if is_instance_valid(r) and r.is_human() and r.has_finished:
+				team_finished = true
+				break
+		var unlock_line := ""
+		var next_wid := ""
+		var next_wlbl := ""
+		if team_finished and progress:
+			var newly_unlocked := progress.complete_world(active_season)
+			hud.set_parkour_progress(progress.unlocked_worlds, progress.completed_worlds)
+			next_wid = progress.get_next_world_id(active_season)
+			if next_wid != "":
+				next_wlbl = progress.get_world_title(next_wid)
+			if newly_unlocked != "":
+				unlock_line = "\n🔓 ¡MUNDO DESBLOQUEADO EN EQUIPO: %s!" % progress.get_world_title(newly_unlocked)
+				hud.show_toast("🔓 ¡DESBLOQUEADO: %s!" % progress.get_world_title(newly_unlocked), Color("#4ade80"))
+			elif progress.get_completed_campaign_count() >= ProgressManager.PARKOUR_CAMPAIGN.size():
+				unlock_line = "\n👑 ¡CAMPAÑA PARKOUR COMPLETADA (6/6)! TODOS LOS MUNDOS LIBRES."
+		var extra := "\n⏱ Tiempo: %.1fs  •  ✔ Checkpoints: %d/%d  •  💥 Caídas: %d%s" % [race_elapsed, maxi(0, local_c.last_checkpoint_idx), parkour_total_checkpoints, local_c.parkour_falls, unlock_line]
+		hud.show_parkour_result(sorted[0].player_name, "\n".join(lines) + extra, next_wid, next_wlbl)
+	elif active_mode == GameMode.QUICK_RACE:
+		var sorted := _get_sorted_racers()
+		hud.show_quick_race_result(sorted[0].player_name, "\n".join(lines))
+	elif active_mode == GameMode.RANDOM_CIRCUIT:
+		if current_round < active_max_rounds:
+			hud.show_race_series_round_result(current_round, active_max_rounds, "\n".join(lines), current_random_seed, _last_record_line)
+		else:
+			var sorted := _get_sorted_racers()
+			hud.show_random_race_result(sorted[0].player_name, "\n".join(lines), current_random_seed, _last_record_line, active_max_rounds)
+	else:
+		hud.show_competitive_round_result(current_round, "\n".join(lines))
+
+
+func _advance_to_next_round() -> void:
+	if not endless_mode and current_round >= MAX_ROUNDS:
+		state = GameState.MATCH_END
+		var sorted := _get_sorted_racers()
+		hud.show_match_end(sorted[0].player_name, _format_podium_text(), track_manager.get_track_piece_count())
+		return
+	current_round += 1
+	_begin_build_phase()
+
+
+func _continue_endless() -> void:
+	endless_mode = true
+	current_round += 1
+	_begin_build_phase()
+
+
+# =========================================================================
+# MODE 2: PARQUEO CAÓTICO — FASE 1 (4 AUTOS)
+# =========================================================================
+
+func _start_parking_chaos_mode(reset_scores_flag: bool = true) -> void:
+	active_mode = GameMode.TURBO_CUP if cup_active else GameMode.PARKING_CHAOS
+	_show_garage_turntable(false)
+	_configure_roster()
+	if reset_scores_flag:
+		_reset_scores()
+	track_manager.clear_all()
+	_clear_parking_arena()
+	_clear_collapse_arena()
+	if weather:
+		weather.stop_and_reset()
+	if ghost:
+		ghost.stop_all()
+
+	parking_time_left = PARKING_START_TIME
+
+	parking_arena = ParkingArena.new()
+	parking_arena.name = "ParkingArena"
+	add_child(parking_arena)
+	parking_arena.build_stage_1()
+	parking_arena.set_guide_target(_get_local_car())
+	parking_arena.spot_claimed.connect(_on_parking_spot_claimed)
+	_refresh_scenic_island_clearance()
+
+	state = GameState.COUNTDOWN
+	_place_racers_on_grid(parking_arena.get_spawn_transforms())
+	_set_all_controls(false)
+	for c in racers:
+		c.ai_mode = "parking"
+		c.ai_parking_arena = parking_arena
+		c.ai_target_spot = null
+
+	var is_local_2p_cam := (human_player_count == 2 and (net == null or not net.is_online))
+	cam.mode = GameCamera.CamMode.RACE if is_local_2p_cam else GameCamera.CamMode.PARKOUR_CHASE
+	cam.snap_to_target(_get_local_car().global_position)
+	hud.update_parking_stats(0, parking_arena.spots.size(), 0, parking_time_left)
+	hud.update_parking_lock(null)
+	hud.update_telemetry(0.0, false, false, false, false)
+	_refresh_leaderboard()
+
+	_run_countdown_sequence(GameState.PARKING_ACTIVE, "¡A PARQUEAR!")
+
+
+func _on_parking_spot_claimed(spot: ParkingSpot, winner: CarController, claimed_count: int, total_spots: int) -> void:
+	if state != GameState.PARKING_ACTIVE:
+		return
+
+	scores[winner] = int(scores.get(winner, 0)) + spot.points_value
+	sfx.play("park", 0.03)
+	if winner.is_human():
+		cam.add_shake(0.32)
+
+	var prefix := "⭐ VIP " if spot.is_vip else "🅿️ "
+	hud.show_toast("%s%s tomó %s (+%d pts)" % [prefix, winner.player_name, spot.spot_name, spot.points_value], winner.car_color.lightened(0.2))
+	hud.update_parking_stats(claimed_count, total_spots, _get_lead_score(), parking_time_left)
+	_refresh_leaderboard()
+
+	if claimed_count >= total_spots:
+		_finish_parking_competition()
+
+
+func _finish_parking_competition() -> void:
+	if state != GameState.PARKING_ACTIVE:
+		return
+	state = GameState.PARKING_END
+	_set_all_controls(false)
+	_refresh_leaderboard()
+
+	var claimed := parking_arena.get_claimed_count() if is_instance_valid(parking_arena) else 0
+	var total := parking_arena.spots.size() if is_instance_valid(parking_arena) else 8
+	var sorted := _get_sorted_racers()
+	if cup_active and cup_act == 2:
+		hud.show_cup_act_result(2, "💥 Acto 3 FINAL: Isla en Colapso (¡El último en pie!)", "Parqueos ocupados: %d / %d\n\n--- TABLA ACUMULADA ---\n%s" % [claimed, total, _format_podium_text()])
+	else:
+		hud.show_parking_competition_result(sorted[0].player_name, _format_podium_text(), claimed, total)
+
+
+func _start_collapse_final_act() -> void:
+	active_mode = GameMode.TURBO_CUP
+	_show_garage_turntable(false)
+	_configure_roster()
+	track_manager.clear_all()
+	_clear_parking_arena()
+	_clear_collapse_arena()
+	if ghost:
+		ghost.stop_all()
+
+	collapse_elapsed = 0.0
+	collapse_elim_order.clear()
+
+	collapse_arena = CollapseArena.new()
+	collapse_arena.name = "CollapseArena"
+	add_child(collapse_arena)
+	collapse_arena.build_island()
+	_refresh_scenic_island_clearance()
+
+	state = GameState.COUNTDOWN
+	_place_racers_on_grid(collapse_arena.get_spawn_transforms())
+	_set_all_controls(false)
+	for c in racers:
+		c.ai_mode = "collapse"
+		c.ai_collapse_safe_pos = Vector3.ZERO
+
+	var is_local_2p_cam := (human_player_count == 2 and (net == null or not net.is_online))
+	cam.mode = GameCamera.CamMode.RACE if is_local_2p_cam else GameCamera.CamMode.PARKOUR_CHASE
+	cam.snap_to_target(_get_local_car().global_position)
+	hud.update_collapse_stats(racers.size(), collapse_arena.get_intact_count(), _get_lead_score(), 0.0)
+	hud.update_telemetry(0.0, false, false, false, false)
+	_refresh_leaderboard()
+
+	_run_countdown_sequence(GameState.COLLAPSE_ACTIVE, "¡SOBREVIVE!")
+
+
+func _finish_collapse_act() -> void:
+	if state != GameState.COLLAPSE_ACTIVE:
+		return
+	state = GameState.COLLAPSE_END
+	if is_instance_valid(collapse_arena):
+		collapse_arena.active = false
+	if weather:
+		weather.stop_and_reset()
+	_set_all_controls(false)
+
+	# Award winner points to the last standing survivor(s)
+	for c in racers:
+		if not c.has_fallen and not collapse_elim_order.has(c):
+			scores[c] = int(scores.get(c, 0)) + 250
+	_refresh_leaderboard()
+
+	var sorted := _get_sorted_racers()
+	sfx.play("win", 0.0)
+	hud.show_cup_champion_result(sorted[0].player_name, _format_podium_text())
+
+
+func _clear_collapse_arena() -> void:
+	if is_instance_valid(collapse_arena):
+		collapse_arena.queue_free()
+		collapse_arena = null
+
+
+func _clear_parking_arena() -> void:
+	if is_instance_valid(parking_arena):
+		parking_arena.queue_free()
+		parking_arena = null
+
+
+# =========================================================================
+# SHARED FLOW & HELPERS
+# =========================================================================
+
+func _place_racers_on_grid(transforms: Array[Transform3D]) -> void:
+	for i in range(racers.size()):
+		var t := transforms[i % transforms.size()]
+		racers[i].reset_to_transform(t)
+
+
+func _set_all_controls(enabled: bool) -> void:
+	for c in racers:
+		c.controls_enabled = enabled
+
+
+func _run_countdown_sequence(target_state: GameState, go_text: String) -> void:
+	var steps := [
+		["3", Color("#ef4444")],
+		["2", Color("#facc15")],
+		["1", Color("#38bdf8")],
+	]
+	for s in steps:
+		if state != GameState.COUNTDOWN:
+			return
+		hud.show_countdown(s[0], s[1])
+		sfx.play("countdown", 0.0)
+		await get_tree().create_timer(0.55).timeout
+
+	if state != GameState.COUNTDOWN:
+		return
+	state = target_state
+	_set_all_controls(true)
+	if target_state == GameState.RACE:
+		_local_finish_time = -1.0
+		_last_record_line = ""
+		if weather:
+			weather.start_dynamic_race_weather()
+		if ghost and (active_mode == GameMode.RANDOM_CIRCUIT or active_mode == GameMode.QUICK_RACE or active_mode == GameMode.TURBO_CUP):
+			var key := "mega_28" if active_mode == GameMode.QUICK_RACE else "seed_%d" % current_random_seed
+			var best_t := ghost.begin_run(key)
+			if best_t > 0.0:
+				hud.show_toast("👻 Fantasma de Récord activo (%.2fs) — ¡Supéralo!" % best_t, Color("#00f5d4"))
+	elif target_state == GameState.COLLAPSE_ACTIVE:
+		if is_instance_valid(collapse_arena):
+			collapse_arena.active = true
+		if weather:
+			weather.set_weather(WeatherDirector.WeatherState.NEON_STORM)
+	sfx.play("go", 0.0)
+	hud.show_countdown(go_text, Color("#2ec4b6"))
+	hud.show_race_phase()
+	await get_tree().create_timer(0.55).timeout
+	if state == target_state:
+		hud.hide_countdown()
+
+
+func _on_car_fell_off(c: CarController) -> void:
+	if state == GameState.RACE and (active_mode == GameMode.BUILD_RACE or active_mode == GameMode.QUICK_RACE or active_mode == GameMode.RANDOM_CIRCUIT or active_mode == GameMode.TURBO_CUP or active_mode == GameMode.GTA_PARKOUR):
+		if c.is_human():
+			cam.add_shake(0.45)
+			sfx.play("fall")
+			if active_mode == GameMode.GTA_PARKOUR:
+				if c.has_checkpoint:
+					hud.show_toast("💥 ¡Caíste! Volviendo al Checkpoint %d / %d..." % [c.last_checkpoint_idx, parkour_total_checkpoints], Color("#facc15"))
+				else:
+					hud.show_toast("💥 ¡Caíste! Volviendo a la salida...", Color("#facc15"))
+			else:
+				hud.show_toast("💥 ¡%s cayó! Reapareciendo en pista..." % c.player_name, c.car_color.lightened(0.2))
+		_respawn_racer_after_fall(c)
+
+	elif state == GameState.PARKING_ACTIVE and (active_mode == GameMode.PARKING_CHAOS or active_mode == GameMode.TURBO_CUP):
+		if c.is_human():
+			cam.add_shake(0.5)
+			sfx.play("fall")
+			hud.show_toast("💥 ¡%s cayó! -25 pts · Reapareciendo..." % c.player_name, Color("#ef4444"))
+		scores[c] = maxi(0, int(scores.get(c, 0)) - 25)
+		_refresh_leaderboard()
+		if is_instance_valid(parking_arena):
+			var idx := racers.find(c)
+			var spawns := parking_arena.get_spawn_transforms()
+			c.reset_to_transform(spawns[maxi(0, idx) % spawns.size()])
+			c.controls_enabled = true
+
+	elif state == GameState.COLLAPSE_ACTIVE:
+		if not collapse_elim_order.has(c):
+			collapse_elim_order.append(c)
+			var elim_pts: Array[int] = [30, 80, 150, 250]
+			var idx_e := mini(collapse_elim_order.size() - 1, elim_pts.size() - 1)
+			scores[c] = int(scores.get(c, 0)) + elim_pts[idx_e]
+			sfx.play("fall")
+			if c.is_human():
+				cam.add_shake(0.6)
+			var alive := 0
+			for r in racers:
+				if not r.has_fallen:
+					alive += 1
+			hud.show_toast("💥 ¡%s cayó de la isla! (+%d pts · Quedan %d)" % [c.player_name, elim_pts[idx_e], alive], Color("#ef4444"))
+			_refresh_leaderboard()
+			if alive <= 1:
+				_finish_collapse_act()
+
+
+func _respawn_racer_after_fall(c: CarController) -> void:
+	await get_tree().create_timer(0.6).timeout
+	if state != GameState.RACE or not is_instance_valid(c) or c.has_finished:
+		return
+	c.parkour_falls += 1
+	if active_mode == GameMode.GTA_PARKOUR:
+		c.safe_piece_idx = c.last_checkpoint_piece_idx
+		var wp_cp := track_manager.get_waypoint_index_for_piece(c.last_checkpoint_piece_idx)
+		var cp_xf := c.last_checkpoint_transform
+		if not c.is_human() and c.has_checkpoint:
+			cp_xf = cp_xf * Transform3D(Basis.IDENTITY, Vector3(clampf(c.ai_lane_offset, -1.5, 1.5), 0.0, 0.0))
+		c.respawn_on_track(cp_xf, wp_cp)
+		c.controls_enabled = true
+		if c == _get_local_car():
+			cam.snap_to_target(c.global_position)
+		return
+	var respawn_t := track_manager.get_piece_respawn_transform(c.safe_piece_idx, c.ai_lane_offset * 0.6)
+	var wp_idx := track_manager.get_waypoint_index_for_piece(c.safe_piece_idx)
+	c.respawn_on_track(respawn_t, wp_idx)
+	c.controls_enabled = true
+	if c == _get_local_car():
+		cam.snap_to_target(c.global_position)
+
+
+func _on_car_checkpoint_reached(c: CarController, cp_index: int) -> void:
+	if c.is_human():
+		sfx.play("park", 0.0)
+		hud.show_toast("✔ CHECKPOINT %d / %d GUARDADO!" % [cp_index, parkour_total_checkpoints], Color("#22c55e"))
+
+
+func _on_car_boosted(c: CarController) -> void:
+	if c.is_human():
+		cam.add_shake(0.28)
+		sfx.play("boost")
+
+
+func _on_car_bumped(c: CarController, strength: float) -> void:
+	if c.is_human():
+		cam.add_shake(clampf(strength * 0.032, 0.25, 0.85))
+		sfx.play("bump")
+
+
+func _on_powerup_collected(c: CarController, item_id: String) -> void:
+	if c.is_human():
+		sfx.play("pickup")
+		var label := "⚡ NITRO" if item_id == "nitro" else ("💥 ONDA DE CHOQUE" if item_id == "shockwave" else "🛡️ ESCUDO NEÓN")
+		hud.show_toast("%s recogió %s!" % [c.player_name, label], Color("#ffd166"))
+
+
+func _on_powerup_used(c: CarController, item_id: String) -> void:
+	if net != null and net.is_online:
+		var slot_idx := racers.find(c)
+		if slot_idx >= 0 and (c == _get_local_car() or (net.is_host and c.control_type == CarController.ControlType.BOT)):
+			net.broadcast_powerup(slot_idx, item_id)
+	match item_id:
+		"nitro":
+			if c.is_human():
+				sfx.play("boost")
+		"shield":
+			if c.is_human():
+				sfx.play("shield")
+		"shockwave":
+			sfx.play("shockwave")
+			cam.add_shake(0.65)
+			for r in racers:
+				if is_instance_valid(r) and r != c and not r.has_fallen:
+					var diff := r.global_position - c.global_position
+					diff.y = 0.0
+					var dist := diff.length()
+					if dist < 9.5:
+						var dir := diff.normalized() if dist > 0.05 else Vector3.RIGHT
+						var strength := lerpf(24.0, 12.0, dist / 9.5)
+						r.apply_knockback(dir * strength + Vector3(0.0, 5.5, 0.0))
+
+
+func _get_sorted_racers() -> Array[CarController]:
+	var arr := racers.duplicate()
+	arr.sort_custom(func(a: CarController, b: CarController) -> bool:
+		return int(scores.get(a, 0)) > int(scores.get(b, 0))
+	)
+	return arr
+
+
+func _get_lead_score() -> int:
+	var best := 0
+	for c in racers:
+		best = maxi(best, int(scores.get(c, 0)))
+	return best
+
+
+func _refresh_leaderboard() -> void:
+	var sorted := _get_sorted_racers()
+	var entries: Array[Dictionary] = []
+	for c in sorted:
+		var st := ""
+		if state == GameState.RACE:
+			if c.has_finished:
+				var f_idx := round_finish_order.find(c)
+				st = "🏁%d°" % (f_idx + 1) if f_idx >= 0 else "🏁"
+			elif c.has_fallen:
+				st = "💀"
+		entries.append({
+			"name": c.player_name,
+			"color": c.car_color,
+			"score": int(scores.get(c, 0)),
+			"status": st,
+		})
+	hud.update_leaderboard(entries)
+
+
+func _format_podium_text() -> String:
+	var sorted := _get_sorted_racers()
+	var medals := ["🥇 1°", "🥈 2°", "🥉 3°", "4°"]
+	var lines := PackedStringArray()
+	for i in range(sorted.size()):
+		var c := sorted[i]
+		lines.append("%s  %s — %d pts" % [medals[i], c.player_name, int(scores.get(c, 0))])
+	return "\n".join(lines)
+
+
+func _spawn_scenic_backdrop() -> void:
+	var backdrop := Node3D.new()
+	backdrop.name = "ScenicBackdrop"
+	add_child(backdrop)
+
+	var rock_mat := StandardMaterial3D.new()
+	rock_mat.albedo_color = Color("#8c6d53")
+	rock_mat.roughness = 0.92
+	_scenic_rock_mat = rock_mat
+
+	var grass_mat := StandardMaterial3D.new()
+	grass_mat.albedo_color = Color("#66cc44")
+	grass_mat.roughness = 0.78
+	_scenic_grass_mat = grass_mat
+
+	_scenic_foliage_mat = StandardMaterial3D.new()
+	_scenic_foliage_mat.albedo_color = Color("#4eb832")
+	_scenic_foliage_mat.roughness = 0.72
+
+	var trunk_mat := StandardMaterial3D.new()
+	trunk_mat.albedo_color = Color("#6b4423")
+	trunk_mat.roughness = 0.9
+
+	var cloud_mat := StandardMaterial3D.new()
+	cloud_mat.albedo_color = Color("#ffffff")
+	cloud_mat.roughness = 0.96
+	cloud_mat.emission_enabled = true
+	cloud_mat.emission = Color("#ffeef4")
+	cloud_mat.emission_energy_multiplier = 0.16
+	_scenic_cloud_mat = cloud_mat
+
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 4242
+
+	# 1. Lush Green Floating Sky Islands spread along long 30-checkpoint (~4.2 km) marathon tracks!
+	_scenic_islands.clear()
+	for i in range(110):
+		var ix := rng.randf_range(-520.0, 520.0)
+		var iz := rng.randf_range(-4200.0, 120.0)
+		if Vector2(ix, iz).length() < 26.0:
+			ix += 34.0 if ix >= 0.0 else -34.0
+		var iy := rng.randf_range(-11.5, -5.5)
+		var r := rng.randf_range(5.2, 10.5)
+		var rock_h := rng.randf_range(8.0, 15.0)
+
+		var island := Node3D.new()
+		island.position = Vector3(ix, iy, iz)
+		backdrop.add_child(island)
+		_scenic_islands.append({"node": island, "pos": Vector2(ix, iz), "radius": r})
+
+		# Tapered rocky underside cone
+		var rock := MeshInstance3D.new()
+		var rcyl := CylinderMesh.new()
+		rcyl.top_radius = r * 0.94
+		rcyl.bottom_radius = r * 0.22
+		rcyl.height = rock_h
+		rcyl.radial_segments = 7
+		rock.mesh = rcyl
+		rock.material_override = rock_mat
+		rock.position = Vector3(0.0, -rock_h * 0.5, 0.0)
+		rock.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		island.add_child(rock)
+
+		# Thick rounded vibrant green grass cap
+		var cap := MeshInstance3D.new()
+		var ccyl := CylinderMesh.new()
+		ccyl.top_radius = r
+		ccyl.bottom_radius = r * 0.97
+		ccyl.height = 1.8
+		ccyl.radial_segments = 9
+		cap.mesh = ccyl
+		cap.material_override = grass_mat
+		cap.position = Vector3(0.0, 0.8, 0.0)
+		cap.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		island.add_child(cap)
+
+		# Pack 3 Blender Stylized Trees (Pine & Oak), Mossy Rocks, and Glowing Mushrooms!
+		var tree_count := rng.randi_range(2, 3)
+		for t_idx in range(tree_count):
+			var ta := rng.randf_range(0.0, TAU)
+			var td := rng.randf_range(0.0, r * 0.62)
+			var tx := cos(ta) * td
+			var tz := sin(ta) * td
+			var t_scale := rng.randf_range(0.95, 1.45)
+			var prop_name := "stylized_pine" if ((i + t_idx) % 2 == 0) else "stylized_oak"
+			var placed := VisualProps.spawn_glb(island, prop_name, Vector3(tx, 1.65, tz), Vector3(0.0, rng.randf_range(0.0, 360.0), 0.0), Vector3.ONE * t_scale)
+			if placed != null:
+				_bind_seasonal_foliage(placed)
+			else:
+				var trunk := MeshInstance3D.new()
+				var tcyl := CylinderMesh.new()
+				tcyl.top_radius = 0.28
+				tcyl.bottom_radius = 0.42
+				tcyl.height = 3.0
+				tcyl.radial_segments = 6
+				trunk.mesh = tcyl
+				trunk.material_override = trunk_mat
+				trunk.position = Vector3(tx, 3.2, tz)
+				island.add_child(trunk)
+
+		# Mossy rocks & glowing cyan magic mushrooms on each island
+		for b_idx in range(2):
+			var ba := rng.randf_range(0.0, TAU)
+			var bd := rng.randf_range(r * 0.22, r * 0.68)
+			VisualProps.spawn_glb(island, "mossy_rock", Vector3(cos(ba) * bd, 1.62, sin(ba) * bd), Vector3(0.0, rng.randf_range(0.0, 360.0), 0.0), Vector3.ONE * rng.randf_range(0.85, 1.35))
+
+		var ma := rng.randf_range(0.0, TAU)
+		var md := rng.randf_range(r * 0.25, r * 0.65)
+		VisualProps.spawn_glb(island, "glow_mushrooms", Vector3(cos(ma) * md, 1.68, sin(ma) * md), Vector3(0.0, rng.randf_range(0.0, 360.0), 0.0), Vector3.ONE * rng.randf_range(1.1, 1.6))
+
+	# 2. Puffy Volumetric-Style Cloud Sea across the long 4.2 km horizon!
+	_scenic_clouds_root = Node3D.new()
+	_scenic_clouds_root.name = "ScenicClouds"
+	backdrop.add_child(_scenic_clouds_root)
+	for i in range(155):
+		var is_high_cloud := (i >= 115)
+		var cx := rng.randf_range(-540.0, 540.0)
+		var cz := rng.randf_range(-4300.0, 150.0) if not is_high_cloud else rng.randf_range(-1600.0, -80.0)
+		var cy := rng.randf_range(-24.0, -11.0) if not is_high_cloud else rng.randf_range(16.0, 42.0)
+		var cluster := Node3D.new()
+		cluster.position = Vector3(cx, cy, cz)
+		_scenic_clouds_root.add_child(cluster)
+
+		for puff in range(4):
+			var p_mi := MeshInstance3D.new()
+			var sph := SphereMesh.new()
+			var rad := rng.randf_range(4.8, 9.2)
+			sph.radius = rad
+			sph.height = rad * 1.25
+			sph.radial_segments = 12
+			sph.rings = 7
+			p_mi.mesh = sph
+			p_mi.material_override = cloud_mat
+			p_mi.position = Vector3(
+				rng.randf_range(-7.5, 7.5),
+				rng.randf_range(-1.5, 2.2),
+				rng.randf_range(-6.0, 6.0)
+			)
+			p_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			cluster.add_child(p_mi)
+
+	# 3. Stylized infinite ocean / lava / desert / space sea below (follows car smoothly!)
+	var ocean := MeshInstance3D.new()
+	var o_mesh := PlaneMesh.new()
+	o_mesh.size = Vector2(3600.0, 3600.0)
+	var o_mat := StandardMaterial3D.new()
+	o_mat.albedo_color = Color("#167fa8")
+	o_mat.roughness = 0.20
+	o_mat.metallic = 0.25
+	_scenic_ocean_mat = o_mat
+	_scenic_ocean_mesh = ocean
+	ocean.mesh = o_mesh
+	ocean.material_override = o_mat
+	ocean.position = Vector3(0.0, -48.0, -240.0)
+	ocean.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	backdrop.add_child(ocean)
+
+	# 4. Colorful festival hot-air balloons in the distance
+	_scenic_balloons_root = Node3D.new()
+	_scenic_balloons_root.name = "ScenicBalloons"
+	backdrop.add_child(_scenic_balloons_root)
+	var balloon_colors: Array[Color] = [Color("#ff4d2e"), Color("#ffd166"), Color("#00f5d4"), Color("#ec4899"), Color("#a855f7")]
+	for i in range(10):
+		var ang := (float(i) / 10.0) * TAU + 0.25
+		var b_dist := rng.randf_range(68.0, 125.0)
+		var b_pos := Vector3(cos(ang) * b_dist, rng.randf_range(8.0, 22.0), sin(ang) * b_dist - 40.0)
+		var col: Color = balloon_colors[i % balloon_colors.size()]
+
+		var balloon := MeshInstance3D.new()
+		var sph := SphereMesh.new()
+		sph.radius = rng.randf_range(3.2, 4.8)
+		sph.height = sph.radius * 2.2
+		sph.radial_segments = 12
+		sph.rings = 8
+		balloon.mesh = sph
+		balloon.material_override = VisualProps.make_emissive_mat(col, 0.3, 0.45)
+		balloon.position = b_pos
+		balloon.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_scenic_balloons_root.add_child(balloon)
+
+		var basket := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(1.4, 1.1, 1.4)
+		basket.mesh = bm
+		basket.material_override = rock_mat
+		basket.position = b_pos + Vector3(0.0, -sph.radius * 1.45, 0.0)
+		basket.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_scenic_balloons_root.add_child(basket)
+
+	# 5. Cosmic Space Decor (ringed planets, starfield & giant dimensional portals for "espacio" theme!)
+	_space_decor_root = Node3D.new()
+	_space_decor_root.name = "SpaceDecor"
+	_space_decor_root.visible = false
+	backdrop.add_child(_space_decor_root)
+
+	var planet_defs := [
+		[Vector3(-115.0, 42.0, -160.0), 18.0, Color("#7c3aed"), Color("#38bdf8")],
+		[Vector3(135.0, 56.0, -290.0), 24.0, Color("#ec4899"), Color("#facc15")],
+		[Vector3(-90.0, 32.0, -420.0), 16.0, Color("#06b6d4"), Color("#a855f7")],
+		[Vector3(95.0, 28.0, -70.0), 12.0, Color("#6366f1"), Color("#00f5d4")],
+	]
+	for pd in planet_defs:
+		var p_root := Node3D.new()
+		p_root.position = pd[0]
+		_space_decor_root.add_child(p_root)
+		var p_mi := MeshInstance3D.new()
+		var psph := SphereMesh.new()
+		psph.radius = pd[1]
+		psph.height = float(pd[1]) * 2.0
+		psph.radial_segments = 18
+		psph.rings = 12
+		p_mi.mesh = psph
+		p_mi.material_override = VisualProps.make_emissive_mat(pd[2], 0.55, 0.5)
+		p_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		p_root.add_child(p_mi)
+
+		var ring_mi := MeshInstance3D.new()
+		var rtor := TorusMesh.new()
+		rtor.inner_radius = float(pd[1]) * 1.32
+		rtor.outer_radius = float(pd[1]) * 1.65
+		rtor.rings = 28
+		rtor.ring_segments = 8
+		ring_mi.mesh = rtor
+		ring_mi.rotation_degrees = Vector3(26.0, 0.0, 18.0)
+		ring_mi.scale = Vector3(1.0, 0.14, 1.0)
+		ring_mi.material_override = VisualProps.make_emissive_mat(pd[3], 1.4, 0.25)
+		ring_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		p_root.add_child(ring_mi)
+
+	# Giant glowing cosmic portals flanking the sky horizon
+	var portal_spots := [
+		[Vector3(-68.0, 14.0, -90.0), 11.0, Color("#00f5d4"), Vector3(0.0, 25.0, 0.0)],
+		[Vector3(74.0, 18.0, -210.0), 13.0, Color("#ec4899"), Vector3(0.0, -30.0, 0.0)],
+		[Vector3(-78.0, 20.0, -340.0), 14.0, Color("#a855f7"), Vector3(0.0, 20.0, 0.0)],
+	]
+	for ps in portal_spots:
+		VisualProps.add_stunt_ring(_space_decor_root, ps[0], ps[1], ps[2], ps[3])
+
+	# Glowing distant stars
+	var star_mat := VisualProps.make_emissive_mat(Color("#f8fafc"), 2.6, 0.1)
+	for s_i in range(90):
+		var smi := MeshInstance3D.new()
+		var ssph := SphereMesh.new()
+		var sr := rng.randf_range(0.55, 1.35)
+		ssph.radius = sr
+		ssph.height = sr * 2.0
+		ssph.radial_segments = 6
+		ssph.rings = 4
+		smi.mesh = ssph
+		smi.material_override = star_mat
+		smi.position = Vector3(rng.randf_range(-280.0, 280.0), rng.randf_range(12.0, 120.0), rng.randf_range(-560.0, 140.0))
+		smi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_space_decor_root.add_child(smi)
+
+
+func _bind_seasonal_foliage(node: Node) -> void:
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		if mi.mesh:
+			for s_idx in range(mi.mesh.get_surface_count()):
+				var orig := mi.mesh.surface_get_material(s_idx)
+				var mname := orig.resource_name.to_lower() if orig else ""
+				if not ("bark" in mname or "trunk" in mname or "wood" in mname):
+					mi.set_surface_override_material(s_idx, _scenic_foliage_mat)
+	for ch in node.get_children():
+		_bind_seasonal_foliage(ch)
+
+
+func _refresh_scenic_island_clearance() -> void:
+	# Keep dynamic fall threshold safely below any downhill track pieces!
+	var min_y := track_manager.get_min_track_y() if is_instance_valid(track_manager) else 0.0
+	var safe_fall_y := minf(-8.5, min_y - 9.5)
+	for c in racers:
+		if is_instance_valid(c):
+			c.fall_y_threshold = safe_fall_y
+
+	# Automatically hides any decorative sky island that overlaps the active track or parking arena!
+	for item in _scenic_islands:
+		var node: Node3D = item["node"]
+		if not is_instance_valid(node):
+			continue
+		var ipos: Vector2 = item["pos"]
+		var min_dist: float = float(item["radius"]) + 13.0
+		var blocked := false
+
+		if is_instance_valid(parking_arena):
+			# Keep clear of the entire 96m x 106m Parking Arena footprint
+			if absf(ipos.x) < 52.0 and ipos.y > -58.0 and ipos.y < 60.0:
+				blocked = true
+		elif is_instance_valid(collapse_arena):
+			# Keep clear of the Final Collapse Island footprint
+			if ipos.length() < 38.0:
+				blocked = true
+		else:
+			for wp in track_manager.all_world_waypoints:
+				if ipos.distance_to(Vector2(wp.x, wp.z)) < min_dist:
+					blocked = true
+					break
+
+		node.visible = not blocked
+
+
+func _setup_input_map() -> void:
+	# 1P convenience (WASD + Arrows)
+	_ensure_action("accelerate", [KEY_W, KEY_UP])
+	_ensure_action("brake", [KEY_S, KEY_DOWN])
+	_ensure_action("steer_left", [KEY_A, KEY_LEFT])
+	_ensure_action("steer_right", [KEY_D, KEY_RIGHT])
+	_ensure_action("drift", [KEY_SPACE])
+
+	# Dedicated P1 (WASD + Space + Shift/F Mini-Hop)
+	_ensure_action("p1_accelerate", [KEY_W])
+	_ensure_action("p1_brake", [KEY_S])
+	_ensure_action("p1_steer_left", [KEY_A])
+	_ensure_action("p1_steer_right", [KEY_D])
+	_ensure_action("p1_drift", [KEY_SPACE])
+	_ensure_action("p1_item", [KEY_F])
+	_ensure_action("p1_hop", [KEY_SHIFT, KEY_F])
+
+	# Dedicated P2 (Arrows + Enter / Ctrl / Numpad 0 + M/KP1 Mini-Hop)
+	_ensure_action("p2_accelerate", [KEY_UP])
+	_ensure_action("p2_brake", [KEY_DOWN])
+	_ensure_action("p2_steer_left", [KEY_LEFT])
+	_ensure_action("p2_steer_right", [KEY_RIGHT])
+	_ensure_action("p2_drift", [KEY_ENTER, KEY_CTRL, KEY_KP_0])
+	_ensure_action("p2_item", [KEY_M, KEY_KP_1])
+	_ensure_action("p2_hop", [KEY_M, KEY_KP_1])
+
+	_ensure_action("restart_round", [KEY_R])
+	_ensure_action("cam_left", [KEY_Q])
+	_ensure_action("cam_right", [KEY_E])
+
+
+func _ensure_action(action_name: String, keys: Array[Key]) -> void:
+	if not InputMap.has_action(action_name):
+		InputMap.add_action(action_name)
+	if InputMap.action_get_events(action_name).is_empty():
+		for k in keys:
+			var ev := InputEventKey.new()
+			ev.physical_keycode = k
+			InputMap.action_add_event(action_name, ev)

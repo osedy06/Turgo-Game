@@ -1,0 +1,11 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/car_visual_base.gd" id="1_base"]
+
+[node name="CarBase" type="Node3D"]
+script = ExtResource("1_base")
+body_color = Color(1, 0.301961, 0.180392, 1)
+secondary_color = Color(0.972549, 0.980392, 0.988235, 1)
+accent_neon_color = Color(0, 0.960784, 0.831373, 1)
+window_color = Color(0.117647, 0.160784, 0.231373, 1)
+rim_color = Color(0.886275, 0.909804, 0.941176, 1)

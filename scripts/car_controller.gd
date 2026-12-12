@@ -1,0 +1,1134 @@
+class_name CarController
+extends CharacterBody3D
+
+enum ControlType {
+	PLAYER_1,
+	PLAYER_2,
+	BOT,
+	REMOTE,
+}
+
+signal finished_track(car: CarController)
+signal fell_off(car: CarController)
+signal boosted(car: CarController)
+signal bumped(car: CarController, strength: float)
+signal powerup_collected(car: CarController, item_id: String)
+signal powerup_used(car: CarController, item_id: String)
+signal checkpoint_reached(car: CarController, cp_index: int)
+
+@export var control_type: ControlType = ControlType.PLAYER_1
+@export var player_name: String = "Jugador 1"
+@export var car_color: Color = Color("#ff4d2e")
+@export var max_speed: float = 22.5
+@export var boost_max_speed: float = 29.5
+@export var reverse_max_speed: float = 10.5
+@export var acceleration: float = 26.5
+@export var brake_decel: float = 46.0
+@export var coast_drag: float = 11.5
+@export var turn_speed: float = 2.65
+@export var drift_turn_speed: float = 3.45
+@export var gravity: float = 30.0
+@export var fall_y_threshold: float = -8.5
+
+# Per-class physics identity (updated automatically by apply_class_stats)
+var drift_charge_rate: float = 1.0
+var ice_grip_mult: float = 1.0
+var knockback_resist: float = 1.0
+var bump_power: float = 1.0
+var car_class_name: String = "Deportivo"
+var car_class_perk: String = ""
+
+# Dynamic weather modifiers driven by WeatherDirector
+var weather_wind_force: Vector3 = Vector3.ZERO
+var weather_grip_mult: float = 1.0
+var ai_collapse_safe_pos: Vector3 = Vector3.ZERO
+
+var solo_player_all_keys: bool = true
+var controls_enabled: bool = false
+var current_speed_kmh: float = 0.0
+var boost_timer: float = 0.0
+var drift_charge: float = 0.0
+var is_drifting: bool = false
+var is_on_ice: bool = false
+var has_fallen: bool = false
+var has_finished: bool = false
+var safe_piece_idx: int = 0
+var last_checkpoint_idx: int = -1
+var last_checkpoint_piece_idx: int = 0
+var last_checkpoint_transform: Transform3D = Transform3D.IDENTITY
+var has_checkpoint: bool = false
+var parkour_falls: int = 0
+var last_grounded_y: float = 0.0
+var held_item: String = ""
+var shield_timer: float = 0.0
+var rival_cars: Array[CarController] = []
+
+# Bot AI state
+var ai_mode: String = "race" # "race" or "parking"
+var ai_waypoints: Array[Vector3] = []
+var ai_waypoint_idx: int = 0
+var ai_parking_arena: ParkingArena = null
+var ai_target_spot: ParkingSpot = null
+var ai_lane_offset: float = 0.0
+var ai_skill: float = 1.0
+var _ai_stuck_timer: float = 0.0
+var _ai_reverse_timer: float = 0.0
+
+var _ice_overlap_count: int = 0
+var _knockback_timer: float = 0.0
+var _car_bump_cooldown: float = 0.0
+var _last_ramp_vy: float = 0.0
+var _was_on_ramp: bool = false
+var _steer_input: float = 0.0
+var _brake_active: bool = false
+var _net_target_pos: Vector3 = Vector3.ZERO
+var _net_target_rot_y: float = 0.0
+var _net_active: bool = false
+
+# 360-degree Loop & Space Portal state
+var _loop_active: bool = false
+var _loop_piece: TrackPiece = null
+var _loop_angle: float = 0.0
+var _loop_radius: float = 8.4
+var _loop_z0: float = -6.5
+var _loop_shift: float = 8.8
+var _loop_lat: float = 0.0
+var _loop_speed: float = 0.0
+var _loop_cooldown: float = 0.0
+var _portal_cooldown: float = 0.0
+var _bounce_wall_cooldown: float = 0.0
+var _hop_cooldown: float = 0.0
+var _coyote_timer: float = 0.0
+var _respawn_grace_timer: float = 0.0
+
+@onready var _visual_root: Node3D = $VisualRoot
+@onready var car_visual: CarVisualBase = $VisualRoot/CarBase
+@onready var _sensor: Area3D = $TriggerSensor
+
+var _drift_particles: CPUParticles3D
+var _drift_particle_mat: StandardMaterial3D
+var _turbo_sparks: CPUParticles3D
+var _shield_bubble: MeshInstance3D
+
+
+func _ready() -> void:
+	floor_max_angle = deg_to_rad(46.0)
+	floor_snap_length = 0.45
+	_setup_drift_particles()
+	_setup_shield_bubble()
+	apply_car_color(car_color)
+	if _sensor:
+		_sensor.area_entered.connect(_on_trigger_area_entered)
+		_sensor.area_exited.connect(_on_trigger_area_exited)
+
+
+func apply_car_color(col: Color) -> void:
+	car_color = col
+	if is_instance_valid(car_visual):
+		car_visual.body_color = col
+		car_visual.accent_neon_color = col
+
+
+func apply_full_appearance(
+	main_col: Color,
+	stripe_col: Color,
+	neon_col: Color,
+	rim_col: Color,
+	style: CarVisualBase.BodyStyle,
+	w_style: CarVisualBase.WheelStyle = CarVisualBase.WheelStyle.SPORT,
+	accessory: CarVisualBase.RoofAccessory = CarVisualBase.RoofAccessory.NONE
+) -> void:
+	car_color = main_col
+	apply_class_stats(style)
+	if is_instance_valid(car_visual):
+		car_visual.apply_palette(main_col, stripe_col, neon_col, rim_col, style, w_style, accessory)
+
+
+func apply_class_stats(style: CarVisualBase.BodyStyle) -> void:
+	match style:
+		CarVisualBase.BodyStyle.SPORT:
+			car_class_name = "Deportivo Apex GT"
+			car_class_perk = "⚡ Derrape Maestro (+38% carga de mini-turbo)"
+			max_speed = 23.0
+			boost_max_speed = 30.2
+			acceleration = 27.2
+			turn_speed = 2.76
+			drift_turn_speed = 3.68
+			drift_charge_rate = 1.38
+			ice_grip_mult = 1.0
+			knockback_resist = 0.96
+			bump_power = 1.0
+		CarVisualBase.BodyStyle.MUSCLE_V8:
+			car_class_name = "Muscle V8 Street"
+			car_class_perk = "🔥 Salida Explosiva + Empuje V8 (+35%)"
+			max_speed = 22.6
+			boost_max_speed = 29.8
+			acceleration = 31.8
+			turn_speed = 2.58
+			drift_turn_speed = 3.42
+			drift_charge_rate = 1.12
+			ice_grip_mult = 1.0
+			knockback_resist = 1.20
+			bump_power = 1.35
+		CarVisualBase.BodyStyle.FORMULA:
+			car_class_name = "Fórmula Apex GP-X"
+			car_class_perk = "🏁 Velocidad Punta Máxima y Giro F1"
+			max_speed = 24.4
+			boost_max_speed = 31.4
+			acceleration = 28.6
+			turn_speed = 3.05
+			drift_turn_speed = 3.62
+			drift_charge_rate = 1.02
+			ice_grip_mult = 0.72
+			knockback_resist = 0.78
+			bump_power = 0.80
+		CarVisualBase.BodyStyle.OFFROAD:
+			car_class_name = "Dakar Baja 4x4"
+			car_class_perk = "❄️ Inmune al Hielo y Estable en Saltos"
+			max_speed = 21.9
+			boost_max_speed = 29.0
+			acceleration = 28.0
+			turn_speed = 2.66
+			drift_turn_speed = 3.46
+			drift_charge_rate = 1.06
+			ice_grip_mult = 5.5
+			knockback_resist = 1.18
+			bump_power = 1.14
+		CarVisualBase.BodyStyle.MONSTER_3D:
+			car_class_name = "Monster 3D Titan"
+			car_class_perk = "🛡️ Peso Pesado (+55% resistencia a choques)"
+			max_speed = 22.1
+			boost_max_speed = 29.3
+			acceleration = 26.8
+			turn_speed = 2.52
+			drift_turn_speed = 3.36
+			drift_charge_rate = 1.0
+			ice_grip_mult = 2.1
+			knockback_resist = 1.55
+			bump_power = 1.45
+
+
+func is_human() -> bool:
+	return control_type == ControlType.PLAYER_1 or control_type == ControlType.PLAYER_2
+
+
+func reset_to_transform(t: Transform3D) -> void:
+	global_transform = t
+	velocity = Vector3.ZERO
+	boost_timer = 0.0
+	drift_charge = 0.0
+	is_drifting = false
+	_ice_overlap_count = 0
+	is_on_ice = false
+	_knockback_timer = 0.0
+	_car_bump_cooldown = 0.0
+	_last_ramp_vy = 0.0
+	_was_on_ramp = false
+	_loop_active = false
+	_loop_piece = null
+	_loop_angle = 0.0
+	_loop_cooldown = 0.0
+	_portal_cooldown = 0.0
+	_bounce_wall_cooldown = 0.0
+	_hop_cooldown = 0.0
+	_coyote_timer = 0.0
+	_respawn_grace_timer = 2.6
+	weather_wind_force = Vector3.ZERO
+	has_fallen = false
+	has_finished = false
+	safe_piece_idx = 0
+	last_checkpoint_idx = -1
+	last_checkpoint_piece_idx = 0
+	last_checkpoint_transform = t
+	has_checkpoint = false
+	parkour_falls = 0
+	last_grounded_y = t.origin.y
+	held_item = ""
+	shield_timer = 0.0
+	if is_instance_valid(_shield_bubble):
+		_shield_bubble.visible = false
+	ai_waypoint_idx = 0
+	ai_target_spot = null
+	_ai_stuck_timer = 0.0
+	_ai_reverse_timer = 0.0
+	_net_active = false
+	_net_target_pos = t.origin
+	_net_target_rot_y = t.basis.get_euler().y
+	visible = true
+	collision_layer = 2
+	if is_instance_valid(car_visual):
+		car_visual.reset_tilt()
+
+
+func respawn_on_track(t: Transform3D, wp_idx: int) -> void:
+	global_transform = t
+	last_grounded_y = t.origin.y
+	velocity = Vector3.ZERO
+	boost_timer = 0.0
+	drift_charge = 0.0
+	is_drifting = false
+	_ice_overlap_count = 0
+	is_on_ice = false
+	_knockback_timer = 0.0
+	_car_bump_cooldown = 0.0
+	_last_ramp_vy = 0.0
+	_was_on_ramp = false
+	_loop_active = false
+	_loop_piece = null
+	_loop_angle = 0.0
+	_loop_cooldown = 0.0
+	_portal_cooldown = 0.0
+	_bounce_wall_cooldown = 0.0
+	_hop_cooldown = 0.0
+	_coyote_timer = 0.0
+	_respawn_grace_timer = 2.6
+	weather_wind_force = Vector3.ZERO
+	has_fallen = false
+	ai_waypoint_idx = wp_idx
+	_ai_stuck_timer = 0.0
+	_ai_reverse_timer = 0.0
+	_net_active = false
+	_net_target_pos = t.origin
+	_net_target_rot_y = t.basis.get_euler().y
+	visible = true
+	collision_layer = 2
+	if is_instance_valid(car_visual):
+		car_visual.reset_tilt()
+
+
+func apply_boost(duration: float = 0.85, impulse: float = 5.5) -> void:
+	boost_timer = maxf(boost_timer, duration)
+	var forward := -global_transform.basis.z
+	forward.y = 0.0
+	forward = forward.normalized()
+	var horiz := Vector3(velocity.x, 0.0, velocity.z)
+	horiz += forward * impulse
+	if horiz.length() > boost_max_speed:
+		horiz = horiz.normalized() * boost_max_speed
+	velocity.x = horiz.x
+	velocity.z = horiz.z
+	boosted.emit(self)
+
+
+func apply_knockback(push_vec: Vector3) -> void:
+	if shield_timer > 0.0:
+		return
+	var resist := maxf(0.5, knockback_resist)
+	velocity.x += push_vec.x / resist
+	velocity.z += push_vec.z / resist
+	velocity.y = maxf(velocity.y, push_vec.y / sqrt(resist))
+	_knockback_timer = 0.32
+	floor_snap_length = 0.0
+	bumped.emit(self, push_vec.length())
+
+
+func try_mini_hop() -> bool:
+	# Hydraulic mini-hop ([Shift] / [F]): jump logs, small gaps & add extra reach on stunts!
+	if _hop_cooldown > 0.0 or _loop_active or has_fallen or has_finished:
+		return false
+	if not is_on_floor() and _coyote_timer <= 0.0:
+		return false
+	var fwd := -global_transform.basis.z
+	fwd.y = 0.0
+	fwd = fwd.normalized()
+	velocity.y = maxf(velocity.y + 8.5, 11.4)
+	velocity.x += fwd.x * 2.8
+	velocity.z += fwd.z * 2.8
+	_hop_cooldown = 1.55
+	_coyote_timer = 0.0
+	_was_on_ramp = false
+	floor_snap_length = 0.0
+	_spawn_shockwave_ring()
+	boosted.emit(self)
+	return true
+
+
+func give_powerup(_item_id: String) -> bool:
+	# Pure driving skill mode: power-ups disabled
+	return false
+
+
+func use_held_item() -> void:
+	# Pure driving skill mode: power-ups disabled
+	held_item = ""
+	return
+
+
+func _spawn_shockwave_ring() -> void:
+	var ring := MeshInstance3D.new()
+	var tm := TorusMesh.new()
+	tm.inner_radius = 0.65
+	tm.outer_radius = 1.0
+	tm.rings = 24
+	tm.ring_segments = 10
+	ring.mesh = tm
+	var mat := StandardMaterial3D.new()
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.albedo_color = Color(1.0, 0.42, 0.0, 0.92)
+	mat.emission_enabled = true
+	mat.emission = Color("#ff6b00")
+	mat.emission_energy_multiplier = 2.8
+	ring.material_override = mat
+	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	get_parent().add_child(ring)
+	ring.global_position = global_position + Vector3(0.0, 0.85, 0.0)
+	ring.scale = Vector3(0.4, 0.4, 0.4)
+
+	var tw := ring.create_tween().set_parallel(true)
+	tw.tween_property(ring, "scale", Vector3(8.5, 1.5, 8.5), 0.42).set_ease(Tween.EASE_OUT)
+	tw.tween_property(mat, "albedo_color:a", 0.0, 0.42)
+	tw.chain().tween_callback(ring.queue_free)
+
+
+func apply_remote_state(pos: Vector3, rot_y: float, vel: Vector3, steer: float, drifting: bool, boosting: bool) -> void:
+	_net_target_pos = pos
+	_net_target_rot_y = rot_y
+	_net_active = true
+	velocity = vel
+	_steer_input = steer
+	is_drifting = drifting
+	boost_timer = 0.25 if boosting else 0.0
+	if has_fallen and pos.y > -2.0:
+		has_fallen = false
+		visible = true
+		collision_layer = 2
+
+
+func _physics_process(delta: float) -> void:
+	if control_type == ControlType.REMOTE:
+		if _net_active:
+			if global_position.distance_to(_net_target_pos) > 8.0:
+				global_position = _net_target_pos
+			else:
+				global_position = global_position.lerp(_net_target_pos, clampf(delta * 16.0, 0.0, 1.0))
+			rotation.y = lerp_angle(rotation.y, _net_target_rot_y, clampf(delta * 16.0, 0.0, 1.0))
+		if shield_timer > 0.0:
+			shield_timer = maxf(0.0, shield_timer - delta)
+		if is_instance_valid(_shield_bubble):
+			_shield_bubble.visible = shield_timer > 0.0
+			if _shield_bubble.visible:
+				_shield_bubble.rotate_y(delta * 2.0)
+		var r_fwd := -global_transform.basis.z
+		r_fwd.y = 0.0
+		r_fwd = r_fwd.normalized()
+		var r_right := global_transform.basis.x
+		r_right.y = 0.0
+		r_right = r_right.normalized()
+		var r_horiz := Vector3(velocity.x, 0.0, velocity.z)
+		current_speed_kmh = r_horiz.length() * 4.2
+		_update_visuals(delta, r_horiz.dot(r_fwd), r_horiz.dot(r_right))
+		return
+
+	if has_fallen:
+		return
+
+	if _car_bump_cooldown > 0.0:
+		_car_bump_cooldown = maxf(0.0, _car_bump_cooldown - delta)
+	if _loop_cooldown > 0.0:
+		_loop_cooldown = maxf(0.0, _loop_cooldown - delta)
+	if _portal_cooldown > 0.0:
+		_portal_cooldown = maxf(0.0, _portal_cooldown - delta)
+	if _bounce_wall_cooldown > 0.0:
+		_bounce_wall_cooldown = maxf(0.0, _bounce_wall_cooldown - delta)
+	if _hop_cooldown > 0.0:
+		_hop_cooldown = maxf(0.0, _hop_cooldown - delta)
+	if _respawn_grace_timer > 0.0:
+		_respawn_grace_timer = maxf(0.0, _respawn_grace_timer - delta)
+
+	# Manual Player-Controlled 360° Vertical Loop (NO auto-boost! Hold throttle & keep centered!)
+	if _loop_active:
+		if not is_instance_valid(_loop_piece):
+			_loop_active = false
+		else:
+			var loop_steer := 0.0
+			var loop_throttle := 0.0
+			if controls_enabled:
+				match control_type:
+					ControlType.PLAYER_1:
+						loop_throttle = Input.get_axis("brake", "accelerate") if solo_player_all_keys else Input.get_axis("p1_brake", "p1_accelerate")
+						loop_steer = Input.get_axis("steer_right", "steer_left") if solo_player_all_keys else Input.get_axis("p1_steer_right", "p1_steer_left")
+					ControlType.PLAYER_2:
+						loop_throttle = Input.get_axis("p2_brake", "p2_accelerate")
+						loop_steer = Input.get_axis("p2_steer_right", "p2_steer_left")
+					ControlType.BOT:
+						loop_throttle = 1.0
+						loop_steer = clampf(_loop_lat * 0.5, -0.6, 0.6)
+
+			# Player controls lateral line on open-edge loop & throttle against gravity!
+			_loop_lat -= loop_steer * 5.2 * delta
+			var grav_tang := -sin(_loop_angle) * 14.5
+			var drive_acc := loop_throttle * acceleration * 0.96
+			if absf(loop_throttle) < 0.05:
+				drive_acc = -4.5 * signf(_loop_speed)
+			_loop_speed = clampf(_loop_speed + (drive_acc + grav_tang) * delta, -8.0, boost_max_speed * 1.08)
+			_loop_angle += (_loop_speed / maxf(2.0, _loop_radius)) * delta
+
+			# Fall off if steering past the open edge OR stalling upside-down without enough speed!
+			var fell_edge := absf(_loop_lat) > 3.75
+			var stalled_top := (_loop_angle > 1.15 and _loop_angle < 4.95 and _loop_speed < 6.8)
+			var rolled_back := (_loop_angle < 0.0)
+			if fell_edge or stalled_top or rolled_back:
+				var cur_f := TrackPiece.eval_loop_360_frame(clampf(_loop_angle, 0.0, TAU), _loop_radius, _loop_z0, _loop_shift)
+				var exit_dir: Vector3 = (_loop_piece.global_transform.basis * cur_f["forward"]).normalized()
+				_loop_active = false
+				_loop_piece = null
+				_loop_cooldown = 0.75
+				rotation.x = 0.0
+				rotation.z = 0.0
+				velocity = exit_dir * _loop_speed + Vector3(0.0, -3.5, 0.0)
+			elif _loop_angle >= TAU:
+				# Exit cleanly upright keeping the player's earned speed (NO fake auto-boost!)
+				var exit_local := Vector3(_loop_shift + _loop_lat * 0.75, 0.70, _loop_z0 - 0.8)
+				var exit_world := _loop_piece.global_transform * exit_local
+				var exit_basis := _loop_piece.global_transform.basis.orthonormalized()
+				global_transform = Transform3D(exit_basis, exit_world)
+				velocity = (-exit_basis.z) * maxf(_loop_speed, 10.0)
+				last_grounded_y = exit_world.y
+				_loop_active = false
+				_loop_piece = null
+				_loop_cooldown = 0.80
+				_sync_bot_waypoint_ahead()
+			else:
+				var frame := TrackPiece.eval_loop_360_frame(_loop_angle, _loop_radius, _loop_z0, _loop_shift)
+				var local_pos: Vector3 = frame["pos"] + frame["right"] * _loop_lat + frame["up"] * 0.55
+				var local_basis := Basis(frame["right"], frame["up"], -frame["forward"])
+				var world_pos := _loop_piece.global_transform * local_pos
+				var world_basis := (_loop_piece.global_transform.basis * local_basis).orthonormalized()
+				global_transform = Transform3D(world_basis, world_pos)
+				velocity = (-world_basis.z) * _loop_speed
+				last_grounded_y = maxf(last_grounded_y, world_pos.y - 4.0)
+				current_speed_kmh = absf(_loop_speed) * 4.2
+				if is_instance_valid(car_visual):
+					car_visual.reset_tilt()
+					car_visual.set_wheel_visuals(loop_steer * 0.35, -_loop_speed * delta * 2.8)
+					car_visual.set_effects(loop_throttle < -0.1, boost_timer > 0.0)
+			return
+
+	var throttle := 0.0
+	var steer := 0.0
+	var drift_held := false
+
+	if controls_enabled and not has_finished:
+		match control_type:
+			ControlType.PLAYER_1:
+				if solo_player_all_keys:
+					throttle = Input.get_axis("brake", "accelerate")
+					steer = Input.get_axis("steer_right", "steer_left")
+					drift_held = Input.is_action_pressed("drift")
+				else:
+					throttle = Input.get_axis("p1_brake", "p1_accelerate")
+					steer = Input.get_axis("p1_steer_right", "p1_steer_left")
+					drift_held = Input.is_action_pressed("p1_drift")
+				if Input.is_action_just_pressed("p1_hop"):
+					try_mini_hop()
+			ControlType.PLAYER_2:
+				throttle = Input.get_axis("p2_brake", "p2_accelerate")
+				steer = Input.get_axis("p2_steer_right", "p2_steer_left")
+				drift_held = Input.is_action_pressed("p2_drift")
+				if Input.is_action_just_pressed("p2_hop"):
+					try_mini_hop()
+			ControlType.BOT:
+				var ai_in := _compute_bot_inputs(delta)
+				throttle = ai_in.x
+				steer = ai_in.y
+				drift_held = ai_in.z > 0.5
+				_maybe_bot_use_item()
+
+	_steer_input = lerpf(_steer_input, steer, clampf(delta * 12.0, 0.0, 1.0))
+	_brake_active = throttle < -0.1
+
+	if boost_timer > 0.0:
+		boost_timer = maxf(0.0, boost_timer - delta)
+	if shield_timer > 0.0:
+		shield_timer = maxf(0.0, shield_timer - delta)
+	if is_instance_valid(_shield_bubble):
+		_shield_bubble.visible = shield_timer > 0.0
+		if _shield_bubble.visible:
+			_shield_bubble.rotate_y(delta * 2.0)
+	if _knockback_timer > 0.0:
+		_knockback_timer = maxf(0.0, _knockback_timer - delta)
+
+	var forward := -global_transform.basis.z
+	forward.y = 0.0
+	forward = forward.normalized()
+	var right := global_transform.basis.x
+	right.y = 0.0
+	right = right.normalized()
+
+	var horiz_vel := Vector3(velocity.x, 0.0, velocity.z)
+	var fwd_speed := horiz_vel.dot(forward)
+	var lat_speed := horiz_vel.dot(right)
+	var on_floor := is_on_floor()
+	if on_floor:
+		last_grounded_y = global_position.y
+		_coyote_timer = 0.18
+	elif _coyote_timer > 0.0:
+		_coyote_timer = maxf(0.0, _coyote_timer - delta)
+
+	# Drift state & 2-tier mini-turbo charge (boosted by class drift_charge_rate)
+	var wants_drift := drift_held and on_floor and fwd_speed > 8.5 and absf(steer) > 0.15
+	if wants_drift:
+		is_drifting = true
+		drift_charge = minf(1.8, drift_charge + delta * drift_charge_rate)
+	else:
+		if is_drifting and on_floor:
+			if drift_charge >= 1.2:
+				apply_boost(0.85, 6.2)
+			elif drift_charge >= 0.55:
+				apply_boost(0.55, 4.2)
+		is_drifting = false
+		drift_charge = 0.0
+
+	# Steering (very limited in mid-air so lining up jumps requires skill)
+	var speed_factor := clampf(absf(fwd_speed) / 6.0, 0.0, 1.0)
+	if absf(fwd_speed) > 0.45:
+		var dir_sign := 1.0 if fwd_speed >= -0.2 else -1.0
+		var active_turn := drift_turn_speed if is_drifting else turn_speed
+		var air_mult := 1.0 if on_floor else 0.14
+		rotate_y(steer * active_turn * speed_factor * dir_sign * air_mult * delta)
+
+		forward = -global_transform.basis.z
+		forward.y = 0.0
+		forward = forward.normalized()
+		right = global_transform.basis.x
+		right.y = 0.0
+		right = right.normalized()
+		fwd_speed = horiz_vel.dot(forward)
+		lat_speed = horiz_vel.dot(right)
+
+	var skill_cap := ai_skill if control_type == ControlType.BOT else 1.0
+	var active_max := (boost_max_speed if boost_timer > 0.0 else max_speed) * skill_cap
+
+	if on_floor:
+		if throttle > 0.05:
+			var accel := acceleration * (1.45 if boost_timer > 0.0 else 1.0)
+			if fwd_speed < 0.0:
+				accel = brake_decel
+			fwd_speed = move_toward(fwd_speed, active_max * throttle, accel * delta)
+		elif throttle < -0.05:
+			if fwd_speed > 0.5:
+				fwd_speed = move_toward(fwd_speed, 0.0, brake_decel * delta)
+			else:
+				fwd_speed = move_toward(fwd_speed, reverse_max_speed * throttle, acceleration * 0.75 * delta)
+		else:
+			var drag := coast_drag * (0.35 if is_on_ice else 1.0)
+			fwd_speed = move_toward(fwd_speed, 0.0, drag * delta)
+
+		if boost_timer > 0.0 and fwd_speed < boost_max_speed * 0.92:
+			fwd_speed = move_toward(fwd_speed, boost_max_speed, acceleration * 1.15 * delta)
+
+		var grip := 10.5 * weather_grip_mult
+		if _knockback_timer > 0.0:
+			grip = 1.8
+		elif is_on_ice:
+			grip = clampf(1.25 * ice_grip_mult, 0.9, 9.2)
+		elif is_drifting:
+			grip = 2.7 * weather_grip_mult
+		lat_speed = lerpf(lat_speed, 0.0, clampf(grip * delta, 0.0, 1.0))
+
+		# Skill-based ramp launch calibrated strictly for real front jump ramps (>=16°), never banked curves or wallrides!
+		var fn := get_floor_normal()
+		if fn.y < 0.965 and fwd_speed > 5.5:
+			var local_fn := global_transform.basis.inverse() * fn
+			var slope_fwd := (forward - fn * forward.dot(fn)).normalized()
+			if slope_fwd.y > 0.28 and absf(local_fn.x) < 0.24:
+				_was_on_ramp = true
+				_last_ramp_vy = slope_fwd.y * fwd_speed * 1.25
+			else:
+				_was_on_ramp = false
+				_last_ramp_vy = 0.0
+		else:
+			_was_on_ramp = false
+			_last_ramp_vy = 0.0
+	else:
+		fwd_speed = move_toward(fwd_speed, 0.0, 1.5 * delta)
+		lat_speed = move_toward(lat_speed, 0.0, 1.0 * delta)
+		if _was_on_ramp:
+			velocity.y = maxf(velocity.y, _last_ramp_vy)
+			_was_on_ramp = false
+			_last_ramp_vy = 0.0
+
+	var new_horiz := forward * fwd_speed + right * lat_speed
+	if weather_wind_force.length_squared() > 0.01 and controls_enabled and _respawn_grace_timer <= 0.0:
+		# Never blow a freshly respawned or stationary car off a narrow platform!
+		var move_factor := clampf(absf(fwd_speed) / 6.0, 0.0, 1.0) if on_floor else 1.0
+		var wind_air_mult := 0.65 if on_floor else 1.15
+		new_horiz += (weather_wind_force / maxf(0.8, knockback_resist)) * wind_air_mult * move_factor * delta
+	velocity.x = new_horiz.x
+	velocity.z = new_horiz.z
+
+	if not on_floor:
+		velocity.y -= gravity * delta
+	elif _knockback_timer <= 0.0 and velocity.y < 0.0:
+		velocity.y = -0.5
+
+	floor_snap_length = 0.0 if (velocity.y > 0.6 or _was_on_ramp or _knockback_timer > 0.0) else 0.45
+
+	move_and_slide()
+	_handle_car_collisions()
+	_check_overlapping_hazards()
+
+	current_speed_kmh = Vector2(velocity.x, velocity.z).length() * 4.2
+	_update_visuals(delta, fwd_speed, lat_speed)
+
+	var dynamic_fall_y := minf(fall_y_threshold, last_grounded_y - 10.5) if last_grounded_y <= 2.0 else (last_grounded_y - 10.5)
+	if not _loop_active and global_position.y < dynamic_fall_y and not has_fallen:
+		has_fallen = true
+		controls_enabled = false
+		visible = false
+		collision_layer = 0
+		fell_off.emit(self)
+
+
+func _handle_car_collisions() -> void:
+	for i in range(get_slide_collision_count()):
+		var col := get_slide_collision(i)
+		var other := col.get_collider()
+		if other is PhysicsBody3D and other.has_meta("hazard_mover") and _knockback_timer <= 0.05:
+			var hmover: HazardMover = other.get_meta("hazard_mover")
+			if is_instance_valid(hmover):
+				apply_knockback(hmover.get_push_vector(global_position, other.global_position))
+		elif other is CarController and other != self and _car_bump_cooldown <= 0.0:
+			var other_car := other as CarController
+			var push_dir := other_car.global_position - global_position
+			push_dir.y = 0.0
+			if push_dir.length_squared() < 0.01:
+				push_dir = Vector3.RIGHT
+			push_dir = push_dir.normalized()
+
+			var rel_speed := (velocity - other_car.velocity).length()
+			var impulse := clampf(6.5 + rel_speed * 0.42, 6.5, 16.5) * bump_power
+			other_car.apply_knockback(push_dir * impulse + Vector3(0.0, 1.6, 0.0))
+			apply_knockback(-push_dir * (impulse * 0.42) + Vector3(0.0, 1.0, 0.0))
+			_car_bump_cooldown = 0.22
+			other_car._car_bump_cooldown = 0.22
+			break
+
+
+func _check_overlapping_hazards() -> void:
+	if not is_instance_valid(_sensor):
+		return
+	for area in _sensor.get_overlapping_areas():
+		if not area.has_meta("trigger_type"):
+			continue
+		var t_type: String = area.get_meta("trigger_type")
+		if t_type == "hazard_push" and _knockback_timer <= 0.0 and area.has_meta("hazard_mover"):
+			var mover: HazardMover = area.get_meta("hazard_mover")
+			if is_instance_valid(mover):
+				apply_knockback(mover.get_push_vector(global_position, area.global_position))
+				break
+		elif t_type == "finish" and not has_finished and not has_fallen:
+			has_finished = true
+			finished_track.emit(self)
+
+
+func _compute_bot_inputs(delta: float) -> Vector3:
+	# Returns Vector3(throttle, steer, drift_flag)
+	var speed := Vector2(velocity.x, velocity.z).length()
+
+	if _ai_reverse_timer > 0.0:
+		_ai_reverse_timer -= delta
+		return Vector3(-0.75, 0.8 if ai_lane_offset >= 0.0 else -0.8, 0.0)
+
+	var target_pos := global_position + (-global_transform.basis.z * 8.0)
+	var want_stop := false
+
+	if ai_mode == "race":
+		if ai_waypoints.is_empty():
+			return Vector3(0.8, 0.0, 0.0)
+
+		while ai_waypoint_idx < ai_waypoints.size() - 1:
+			var wp := ai_waypoints[ai_waypoint_idx]
+			if Vector2(wp.x - global_position.x, wp.z - global_position.z).length() < 6.0:
+				ai_waypoint_idx += 1
+			else:
+				break
+
+		var look_idx := mini(ai_waypoint_idx + 1, ai_waypoints.size() - 1)
+		target_pos = ai_waypoints[ai_waypoint_idx].lerp(ai_waypoints[look_idx], 0.45)
+		# Small lane offset except near narrow/jump sections
+		var seg_dir := (ai_waypoints[look_idx] - ai_waypoints[ai_waypoint_idx])
+		seg_dir.y = 0.0
+		if seg_dir.length_squared() > 0.1:
+			var seg_right := seg_dir.normalized().cross(Vector3.UP)
+			target_pos += seg_right * (ai_lane_offset * 0.75)
+
+	elif ai_mode == "parking":
+		if is_instance_valid(ai_parking_arena):
+			if not is_instance_valid(ai_target_spot) or ai_target_spot.claimed:
+				ai_target_spot = _pick_bot_parking_spot()
+
+			if is_instance_valid(ai_target_spot):
+				var spot_pos := ai_target_spot.global_position
+				var dist_to_spot := Vector2(spot_pos.x - global_position.x, spot_pos.z - global_position.z).length()
+				if dist_to_spot < 2.1:
+					want_stop = true
+					target_pos = spot_pos
+				else:
+					# Navigate via central hub if switching between outer wings
+					var my_wing := _wing_id(global_position)
+					var tgt_wing := _wing_id(spot_pos)
+					if my_wing != tgt_wing and my_wing != 0 and tgt_wing != 0:
+						# If coming back from North VIP island, take the West return bridge (x = -10)
+						if my_wing == 1:
+							target_pos = Vector3(-10.0, 0.0, -24.0) if global_position.z < -25.0 else Vector3(-10.0, 0.0, -14.0)
+						# If coming back from South VIP island, take the East return bridge (x = 10.2)
+						elif my_wing == 2:
+							target_pos = Vector3(10.2, 0.0, 26.0) if global_position.z > 27.0 else Vector3(10.2, 0.0, 14.0)
+						else:
+							target_pos = Vector3(0.0, 0.0, 0.0)
+					elif my_wing == 0 and tgt_wing == 1 and global_position.z > -16.0:
+						# Line up straight with the North ramp at X = 0
+						target_pos = Vector3(0.0, 0.0, -26.0) if absf(global_position.x) < 3.0 else Vector3(0.0, 0.0, -14.0)
+					elif my_wing == 0 and tgt_wing == 2 and global_position.z < 16.0:
+						# Line up with South twin bridge / jump
+						target_pos = Vector3(3.8, 0.0, 26.0) if global_position.x >= 0.0 else Vector3(-3.8, 0.0, 26.0)
+					else:
+						target_pos = spot_pos
+
+	elif ai_mode == "collapse":
+		target_pos = ai_collapse_safe_pos
+		var dist_safe := Vector2(target_pos.x - global_position.x, target_pos.z - global_position.z).length()
+		if dist_safe < 5.5:
+			var closest_rival: CarController = null
+			var best_d := 11.0
+			for r in rival_cars:
+				if is_instance_valid(r) and r != self and not r.has_fallen:
+					var rd := global_position.distance_to(r.global_position)
+					if rd < best_d and r.global_position.distance_to(ai_collapse_safe_pos) < 12.5:
+						best_d = rd
+						closest_rival = r
+			if closest_rival != null:
+				target_pos = closest_rival.global_position
+			elif dist_safe < 2.4:
+				want_stop = true
+
+	# Stuck recovery if bot hits a pillar
+	if not want_stop and speed < 1.5 and is_on_floor():
+		_ai_stuck_timer += delta
+		if _ai_stuck_timer > 1.1:
+			_ai_stuck_timer = 0.0
+			_ai_reverse_timer = 0.55
+			return Vector3(-0.8, 0.7, 0.0)
+	else:
+		_ai_stuck_timer = 0.0
+
+	if want_stop:
+		var brake_t := -1.0 if speed > 1.8 else 0.0
+		return Vector3(brake_t, 0.0, 0.0)
+
+	var to_target := target_pos - global_position
+	to_target.y = 0.0
+	if to_target.length_squared() < 0.05:
+		return Vector3(0.0, 0.0, 0.0)
+
+	var desired_dir := to_target.normalized()
+	var fwd := -global_transform.basis.z
+	fwd.y = 0.0
+	fwd = fwd.normalized()
+	var rgt := global_transform.basis.x
+	rgt.y = 0.0
+	rgt = rgt.normalized()
+
+	var cross_side := desired_dir.dot(rgt)
+	var dot_fwd := desired_dir.dot(fwd)
+	var steer_val := clampf(-cross_side * 2.4, -1.0, 1.0)
+	if dot_fwd < -0.2:
+		steer_val = 1.0 if cross_side < 0.0 else -1.0
+
+	var throttle_val := 1.0
+	var drift_flag := 0.0
+	if ai_mode == "parking" and is_instance_valid(ai_target_spot):
+		var d_spot := Vector2(ai_target_spot.global_position.x - global_position.x, ai_target_spot.global_position.z - global_position.z).length()
+		if d_spot < 8.0:
+			throttle_val = 0.35 if speed > 7.5 else 0.7
+	elif dot_fwd < 0.45 and speed > 13.0:
+		throttle_val = 0.55
+		drift_flag = 1.0
+
+	return Vector3(throttle_val, steer_val, drift_flag)
+
+
+func _wing_id(p: Vector3) -> int:
+	if p.z < -17.5:
+		return 1 # North VIP
+	if p.z > 17.5:
+		return 2 # South VIP
+	if p.x > 17.5:
+		return 3 # East Sweeper
+	if p.x < -17.5:
+		return 4 # West Ice
+	return 0 # Center Hub
+
+
+func _pick_bot_parking_spot() -> ParkingSpot:
+	if not is_instance_valid(ai_parking_arena):
+		return null
+	var candidates: Array[ParkingSpot] = []
+	for s in ai_parking_arena.spots:
+		if is_instance_valid(s) and not s.claimed:
+			candidates.append(s)
+	if candidates.is_empty():
+		return null
+	# Score spots by distance + slight random preference so bots spread across the arena
+	var best: ParkingSpot = candidates[0]
+	var best_score := INF
+	for s in candidates:
+		var d := global_position.distance_to(s.global_position) + randf_range(-10.0, 14.0)
+		if d < best_score:
+			best_score = d
+			best = s
+	return best
+
+
+func _update_visuals(delta: float, fwd_speed: float, lat_speed: float) -> void:
+	if not is_instance_valid(car_visual):
+		return
+
+	var target_roll := clampf(-_steer_input * 0.14 - lat_speed * 0.012, -0.26, 0.26)
+	var target_pitch := 0.0
+	if is_on_floor():
+		var fn := get_floor_normal()
+		var local_n := global_transform.basis.inverse() * fn
+		target_pitch = clampf(atan2(local_n.z, local_n.y), -0.42, 0.42)
+		if boost_timer > 0.0:
+			target_pitch += 0.06
+		elif _brake_active and fwd_speed > 2.0:
+			target_pitch -= 0.07
+	else:
+		target_pitch = clampf(velocity.y * 0.035, -0.45, 0.45)
+
+	var drift_yaw := _steer_input * 0.18 if is_drifting else 0.0
+	car_visual.set_body_tilt(target_pitch, drift_yaw, target_roll, delta)
+	car_visual.set_wheel_visuals(_steer_input * 0.42, -fwd_speed * delta * 2.8)
+
+	var show_flames := boost_timer > 0.0 or (is_drifting and drift_charge >= 0.55)
+	car_visual.set_effects(_brake_active, show_flames)
+
+	if is_instance_valid(_drift_particles):
+		var emit_drift := (is_drifting or boost_timer > 0.0) and is_on_floor() and absf(fwd_speed) > 6.0
+		_drift_particles.emitting = emit_drift
+		if emit_drift and _drift_particle_mat:
+			var pcol := Color("#f1f5f9")
+			if boost_timer > 0.0 or drift_charge >= 1.2:
+				pcol = Color("#00f5d4")
+			elif drift_charge >= 0.55:
+				pcol = Color("#ff8800")
+			_drift_particle_mat.albedo_color = pcol
+			_drift_particle_mat.emission = pcol
+
+	if is_instance_valid(_turbo_sparks):
+		_turbo_sparks.emitting = (boost_timer > 0.0 or (is_drifting and drift_charge >= 0.55) or _hop_cooldown > 1.15)
+
+
+func _on_trigger_area_entered(area: Area3D) -> void:
+	if not area.has_meta("trigger_type"):
+		return
+	var t_type: String = area.get_meta("trigger_type")
+	match t_type:
+		"boost":
+			apply_boost(0.85, 5.2)
+		"ice":
+			_ice_overlap_count += 1
+			is_on_ice = _ice_overlap_count > 0
+		"finish":
+			if not has_finished and not has_fallen:
+				has_finished = true
+				finished_track.emit(self)
+		"hazard_push":
+			if _knockback_timer <= 0.05 and area.has_meta("hazard_mover"):
+				var mover: HazardMover = area.get_meta("hazard_mover")
+				if is_instance_valid(mover):
+					apply_knockback(mover.get_push_vector(global_position, area.global_position))
+		"loop_360":
+			if not _loop_active and _loop_cooldown <= 0.0 and area.has_meta("loop_piece"):
+				var lp: TrackPiece = area.get_meta("loop_piece")
+				if is_instance_valid(lp):
+					var piece_fwd := (-lp.global_transform.basis.z)
+					piece_fwd.y = 0.0
+					var car_fwd := (-global_transform.basis.z)
+					car_fwd.y = 0.0
+					if piece_fwd.normalized().dot(car_fwd.normalized()) > 0.20:
+						var entry_spd := Vector2(velocity.x, velocity.z).length()
+						if entry_spd < 8.5 and control_type != ControlType.BOT:
+							return
+						var local_p := lp.global_transform.inverse() * global_position
+						_loop_piece = lp
+						_loop_radius = float(area.get_meta("loop_radius"))
+						_loop_z0 = float(area.get_meta("loop_z0"))
+						_loop_shift = float(area.get_meta("loop_shift"))
+						_loop_lat = clampf(local_p.x, -3.2, 3.2)
+						_loop_angle = 0.02
+						_loop_speed = maxf(entry_spd, 22.0) if control_type == ControlType.BOT else entry_spd
+						_loop_active = true
+		"portal_warp":
+			if _portal_cooldown <= 0.0 and area.has_meta("portal_piece"):
+				var pp: TrackPiece = area.get_meta("portal_piece")
+				if is_instance_valid(pp):
+					var exit_local: Vector3 = area.get_meta("portal_exit_local")
+					var local_p := pp.global_transform.inverse() * global_position
+					var lat := clampf(local_p.x, -2.4, 2.4)
+					var exit_world := pp.global_transform * (exit_local + Vector3(lat, 0.0, 0.0))
+					var exit_basis := pp.global_transform.basis.orthonormalized()
+					global_transform = Transform3D(exit_basis, exit_world)
+					velocity = (-exit_basis.z) * maxf(velocity.length(), max_speed * 1.05)
+					_portal_cooldown = 0.85
+					_sync_bot_waypoint_ahead()
+					_spawn_shockwave_ring()
+					apply_boost(0.95, 6.5)
+		"bounce_wall":
+			if _bounce_wall_cooldown <= 0.0 and area.has_meta("bounce_piece") and area.has_meta("bounce_local_dir"):
+				var bp: TrackPiece = area.get_meta("bounce_piece")
+				if is_instance_valid(bp):
+					var local_dir: Vector3 = area.get_meta("bounce_local_dir")
+					var world_dir := (bp.global_transform.basis * local_dir)
+					world_dir.y = 0.0
+					if world_dir.length_squared() < 0.01:
+						world_dir = -global_transform.basis.z
+					world_dir = world_dir.normalized()
+					var b_spd := float(area.get_meta("bounce_speed", 14.5))
+					var b_up := float(area.get_meta("bounce_up", 3.2))
+					var align_nose := bool(area.get_meta("bounce_align", true))
+					velocity = world_dir * b_spd + Vector3(0.0, b_up, 0.0)
+					if align_nose:
+						var target_yaw := atan2(-world_dir.x, -world_dir.z)
+						rotation.y = target_yaw
+					_bounce_wall_cooldown = 0.65
+					_knockback_timer = 0.22
+					floor_snap_length = 0.0
+					_spawn_shockwave_ring()
+					bumped.emit(self, b_spd)
+		"checkpoint":
+			if area.has_meta("cp_index") and area.has_meta("cp_piece"):
+				var cp_idx := int(area.get_meta("cp_index"))
+				var cp_piece: TrackPiece = area.get_meta("cp_piece")
+				if cp_idx > last_checkpoint_idx and is_instance_valid(cp_piece):
+					var cp_local: Vector3 = area.get_meta("cp_local_pos")
+					var cp_pidx := int(area.get_meta("cp_piece_idx", safe_piece_idx))
+					last_checkpoint_idx = cp_idx
+					if cp_pidx >= 0:
+						last_checkpoint_piece_idx = cp_pidx
+						safe_piece_idx = maxi(safe_piece_idx, cp_pidx)
+					has_checkpoint = true
+					var base_xf: Transform3D = cp_piece.placement_transform if cp_piece.placement_transform != Transform3D.IDENTITY else cp_piece.global_transform
+					last_checkpoint_transform = Transform3D(base_xf.basis.orthonormalized(), base_xf * cp_local)
+					if is_human():
+						if area.has_meta("cp_ring"):
+							var ring_mi: MeshInstance3D = area.get_meta("cp_ring")
+							if is_instance_valid(ring_mi):
+								ring_mi.material_override = VisualProps.make_emissive_mat(Color("#22c55e"), 2.4, 0.2)
+						if area.has_meta("cp_beam"):
+							var beam_mi: MeshInstance3D = area.get_meta("cp_beam")
+							if is_instance_valid(beam_mi):
+								beam_mi.visible = false
+					checkpoint_reached.emit(self, cp_idx)
+
+
+func _sync_bot_waypoint_ahead() -> void:
+	if ai_waypoints.is_empty():
+		return
+	var best_i := ai_waypoint_idx
+	var best_d := INF
+	var max_scan := mini(ai_waypoints.size() - 1, ai_waypoint_idx + 14)
+	for i in range(ai_waypoint_idx, max_scan + 1):
+		var d := global_position.distance_squared_to(ai_waypoints[i])
+		if d < best_d:
+			best_d = d
+			best_i = i
+	ai_waypoint_idx = mini(best_i + 1, ai_waypoints.size() - 1)
+
+
+func _on_trigger_area_exited(area: Area3D) -> void:
+	if area.has_meta("trigger_type") and area.get_meta("trigger_type") == "ice":
+		_ice_overlap_count = maxi(0, _ice_overlap_count - 1)
+		is_on_ice = _ice_overlap_count > 0
+
+
+func _setup_drift_particles() -> void:
+	_drift_particles = CPUParticles3D.new()
+	_drift_particles.position = Vector3(0.0, 0.30, 1.55)
+	_drift_particles.emitting = false
+	_drift_particles.amount = 34
+	_drift_particles.lifetime = 0.55
+	_drift_particles.direction = Vector3(0.0, 0.42, 1.0)
+	_drift_particles.spread = 38.0
+	_drift_particles.initial_velocity_min = 3.5
+	_drift_particles.initial_velocity_max = 7.5
+	_drift_particles.gravity = Vector3(0.0, 1.8, 0.0)
+	_drift_particles.scale_amount_min = 0.35
+	_drift_particles.scale_amount_max = 0.85
+	var pmesh := SphereMesh.new()
+	pmesh.radius = 0.42
+	pmesh.height = 0.84
+	pmesh.radial_segments = 8
+	pmesh.rings = 5
+	_drift_particle_mat = StandardMaterial3D.new()
+	_drift_particle_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_drift_particle_mat.albedo_color = Color(0.95, 0.96, 0.98, 0.72)
+	_drift_particle_mat.emission_enabled = true
+	_drift_particle_mat.emission = Color("#f1f5f9")
+	_drift_particle_mat.emission_energy_multiplier = 0.9
+	pmesh.material = _drift_particle_mat
+	_drift_particles.mesh = pmesh
+	add_child(_drift_particles)
+
+	# Explosive cyan/neon turbo & hop sparks shooting behind the exhaust!
+	_turbo_sparks = CPUParticles3D.new()
+	_turbo_sparks.position = Vector3(0.0, 0.42, 1.65)
+	_turbo_sparks.emitting = false
+	_turbo_sparks.amount = 44
+	_turbo_sparks.lifetime = 0.36
+	_turbo_sparks.direction = Vector3(0.0, 0.32, 1.0)
+	_turbo_sparks.spread = 46.0
+	_turbo_sparks.initial_velocity_min = 6.5
+	_turbo_sparks.initial_velocity_max = 13.5
+	_turbo_sparks.gravity = Vector3(0.0, -5.0, 0.0)
+	_turbo_sparks.scale_amount_min = 0.25
+	_turbo_sparks.scale_amount_max = 0.72
+	var smesh := BoxMesh.new()
+	smesh.size = Vector3(0.14, 0.14, 0.58)
+	var smat := StandardMaterial3D.new()
+	smat.albedo_color = Color("#00f5d4")
+	smat.emission_enabled = true
+	smat.emission = Color("#38bdf8")
+	smat.emission_energy_multiplier = 3.2
+	smesh.material = smat
+	_turbo_sparks.mesh = smesh
+	add_child(_turbo_sparks)
+
+
+func _setup_shield_bubble() -> void:
+	_shield_bubble = MeshInstance3D.new()
+	var sph := SphereMesh.new()
+	sph.radius = 2.15
+	sph.height = 3.1
+	sph.radial_segments = 16
+	sph.rings = 10
+	_shield_bubble.mesh = sph
+	var mat := StandardMaterial3D.new()
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.albedo_color = Color(0.0, 0.92, 1.0, 0.26)
+	mat.emission_enabled = true
+	mat.emission = Color("#00f5d4")
+	mat.emission_energy_multiplier = 1.4
+	_shield_bubble.material_override = mat
+	_shield_bubble.position = Vector3(0.0, 0.85, 0.0)
+	_shield_bubble.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_shield_bubble.visible = false
+	add_child(_shield_bubble)
+
+
+func _maybe_bot_use_item() -> void:
+	if held_item == "":
+		return
+	match held_item:
+		"shield":
+			use_held_item()
+		"nitro":
+			if is_on_floor() and absf(_steer_input) < 0.25:
+				use_held_item()
+		"shockwave":
+			for r in rival_cars:
+				if is_instance_valid(r) and r != self and not r.has_fallen and global_position.distance_to(r.global_position) < 7.5:
+					use_held_item()
+					break

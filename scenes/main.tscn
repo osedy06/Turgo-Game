@@ -1,0 +1,62 @@
+[gd_scene format=3 uid="uid://3upo4rn7vtbv"]
+
+[ext_resource type="Script" uid="uid://bp1px1yfytgjt" path="res://scripts/main.gd" id="1_main"]
+[ext_resource type="Script" uid="uid://b41886wbep04h" path="res://scripts/track_manager.gd" id="2_track"]
+[ext_resource type="PackedScene" path="res://scenes/car.tscn" id="3_car"]
+[ext_resource type="Script" uid="uid://bsubjt7ahdyi7" path="res://scripts/game_camera.gd" id="4_cam"]
+[ext_resource type="Script" uid="uid://clhvdnuvdmawp" path="res://scripts/hud.gd" id="5_hud"]
+
+[sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_sky"]
+sky_top_color = Color(0.16, 0.48, 0.86, 1)
+sky_horizon_color = Color(0.92, 0.75, 0.56, 1)
+ground_bottom_color = Color(0.22, 0.34, 0.54, 1)
+ground_horizon_color = Color(0.92, 0.75, 0.56, 1)
+sun_angle_max = 26.0
+
+[sub_resource type="Sky" id="Sky_world"]
+sky_material = SubResource("ProceduralSkyMaterial_sky")
+
+[sub_resource type="Environment" id="Environment_world"]
+background_mode = 2
+sky = SubResource("Sky_world")
+ambient_light_source = 3
+ambient_light_color = Color(0.92, 0.94, 0.98, 1)
+ambient_light_energy = 0.34
+tonemap_mode = 3
+tonemap_exposure = 0.9
+glow_enabled = true
+glow_intensity = 0.52
+glow_strength = 0.85
+glow_bloom = 0.08
+glow_hdr_threshold = 1.25
+fog_enabled = true
+fog_light_color = Color(0.86, 0.84, 0.88, 1)
+fog_density = 0.0014
+
+[node name="Main" type="Node3D" unique_id=122328801]
+script = ExtResource("1_main")
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=1585202860]
+environment = SubResource("Environment_world")
+
+[node name="DirectionalLight3D" type="DirectionalLight3D" parent="." unique_id=472880038]
+transform = Transform3D(0.819152, -0.454519, 0.349661, 0, 0.609454, 0.792821, -0.573576, -0.649441, 0.499235, 0, 35, 0)
+light_color = Color(1, 0.96, 0.9, 1)
+light_energy = 0.95
+shadow_enabled = true
+shadow_bias = 0.04
+
+[node name="TrackManager" type="Node3D" parent="." unique_id=788857357]
+script = ExtResource("2_track")
+
+[node name="Car" parent="." unique_id=316045747 instance=ExtResource("3_car")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, -6.5)
+
+[node name="GameCamera" type="Camera3D" parent="." unique_id=279692450]
+transform = Transform3D(1, 0, 0, 0, 0.642788, 0.766044, 0, -0.766044, 0.642788, 11, 21, 17)
+current = true
+far = 450.0
+script = ExtResource("4_cam")
+
+[node name="GameHUD" type="CanvasLayer" parent="." unique_id=1921799081]
+script = ExtResource("5_hud")
