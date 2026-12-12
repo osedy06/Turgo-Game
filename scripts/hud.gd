@@ -95,7 +95,9 @@ var _parkour_completed: Array[String] = []
 var _next_parkour_world_id: String = ""
 var _rand_length: int = 24
 var _rand_tracks: int = 3
-var _rand_style: String = "balanced"
+var _rand_style: String = "circuit"
+var _rand_gearbox: String = "auto"
+var _gear_btns: Dictionary = {}
 var _hub_theme_badge: Label
 var _summary_world_lbl: Label
 var _summary_mode_lbl: Label
@@ -343,6 +345,15 @@ func update_top_stats(round_num: int, max_rounds: int, endless: bool, piece_coun
 	_round_label.text = "PISTA %d (∞)" % round_num if endless else "PISTA %d / %d" % [round_num, max_rounds]
 	_pieces_label.text = "TRAMOS: %d" % piece_count
 	_score_label.text = "LÍDER: %d pts" % lead_score
+	_timer_label.text = "%.1fs" % elapsed
+	_timer_label.add_theme_color_override("font_color", Color.WHITE)
+	_progress_bar.value = progress * 100.0
+
+
+func update_driving_stats(lap_text: String, info_text: String, best_lap_text: String, elapsed: float, progress: float) -> void:
+	_round_label.text = lap_text
+	_pieces_label.text = info_text
+	_score_label.text = best_lap_text
 	_timer_label.text = "%.1fs" % elapsed
 	_timer_label.add_theme_color_override("font_color", Color.WHITE)
 	_progress_bar.value = progress * 100.0
@@ -668,6 +679,7 @@ func _on_modal_primary() -> void:
 				"length": _rand_length,
 				"tracks": _rand_tracks,
 				"style": _rand_style,
+				"gearbox": _rand_gearbox,
 				"season": _selected_season,
 				"seed": 0,
 			})
@@ -836,6 +848,9 @@ func _build_ui() -> void:
 	_speed_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_status_label = _make_label("WASD · Espacio: Derrape · Shift/F: Salto · V: Vista · C: Zoom · R: Reiniciar", 12, Color("#cbd5e1"))
 	_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	# Ajusta el texto de ayuda en varias líneas para que el panel no se salga de la pantalla.
+	_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_race_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	race_vbox.add_child(_speed_label)
 	race_vbox.add_child(_status_label)
 
@@ -1126,7 +1141,7 @@ func _build_hub_modes_view(parent: Control) -> void:
 		{
 			"id": "random_circuit",
 			"title": "CARRERA",
-			"sub": "Velocidad • Pistas • Rivales",
+			"sub": "Curvas • Vueltas • Pura conducción",
 			"img": "res://assets/ui/card_carrera.jpg",
 			"color": Color("#ec4899"),
 		},
@@ -1209,15 +1224,15 @@ func _build_hub_modes_view(parent: Control) -> void:
 	var tr_vb := VBoxContainer.new()
 	tr_vb.add_theme_constant_override("separation", 5)
 	opt_grid.add_child(tr_vb)
-	tr_vb.add_child(_make_label("🛣️  Tramos", 13, Color("#e2e8f0")))
+	tr_vb.add_child(_make_label("📏  Largo", 13, Color("#e2e8f0")))
 	var tr_row := HBoxContainer.new()
 	tr_row.add_theme_constant_override("separation", 6)
 	tr_vb.add_child(tr_row)
 	_len_btns.clear()
 	for lv in [16, 24, 34]:
 		var lb := Button.new()
-		lb.text = "%d" % lv
-		lb.custom_minimum_size = Vector2(54, 34)
+		lb.text = {16: "Corta", 24: "Media", 34: "Larga"}[lv]
+		lb.custom_minimum_size = Vector2(62, 34)
 		lb.add_theme_font_size_override("font_size", 14)
 		lb.add_theme_color_override("font_color", Color.WHITE)
 		var l_val: int = lv
@@ -1229,7 +1244,7 @@ func _build_hub_modes_view(parent: Control) -> void:
 	var pi_vb := VBoxContainer.new()
 	pi_vb.add_theme_constant_override("separation", 5)
 	opt_grid.add_child(pi_vb)
-	pi_vb.add_child(_make_label("🏁  Pistas", 13, Color("#ffd166")))
+	pi_vb.add_child(_make_label("🔁  Vueltas", 13, Color("#ffd166")))
 	var pi_row := HBoxContainer.new()
 	pi_row.add_theme_constant_override("separation", 6)
 	pi_vb.add_child(pi_row)
@@ -1253,9 +1268,9 @@ func _build_hub_modes_view(parent: Control) -> void:
 	var st_top := HBoxContainer.new()
 	st_top.add_theme_constant_override("separation", 6)
 	st_vb.add_child(st_top)
-	st_top.add_child(_make_label("🎛️ Estilo:", 13, Color("#e2e8f0")))
+	st_top.add_child(_make_label("🛣️ Trazado:", 13, Color("#e2e8f0")))
 	_style_btns.clear()
-	for st in [{"id": "balanced", "label": "Equil."}, {"id": "jumps", "label": "Saltos"}, {"id": "traps", "label": "Trampas"}]:
+	for st in [{"id": "circuit", "label": "Circuito"}, {"id": "sprint", "label": "A → B"}]:
 		var sid: String = st["id"]
 		var sb := Button.new()
 		sb.text = st["label"]
@@ -1266,6 +1281,23 @@ func _build_hub_modes_view(parent: Control) -> void:
 		sb.pressed.connect(func(): _set_random_style(sid))
 		st_top.add_child(sb)
 		_style_btns[sid] = sb
+
+	var gear_row := HBoxContainer.new()
+	gear_row.add_theme_constant_override("separation", 6)
+	st_vb.add_child(gear_row)
+	gear_row.add_child(_make_label("⚙️ Caja:", 13, Color("#e2e8f0")))
+	_gear_btns.clear()
+	for gb_def in [{"id": "auto", "label": "Automática"}, {"id": "manual", "label": "Manual (E/Q · Y/X)"}]:
+		var gid: String = gb_def["id"]
+		var gb := Button.new()
+		gb.text = gb_def["label"]
+		gb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		gb.custom_minimum_size = Vector2(68, 30)
+		gb.add_theme_font_size_override("font_size", 13)
+		gb.add_theme_color_override("font_color", Color.WHITE)
+		gb.pressed.connect(func(): _set_gearbox(gid))
+		gear_row.add_child(gb)
+		_gear_btns[gid] = gb
 
 	var seed_row := HBoxContainer.new()
 	seed_row.add_theme_constant_override("separation", 6)
@@ -1359,7 +1391,8 @@ func _build_hub_modes_view(parent: Control) -> void:
 
 	_set_random_length(24)
 	_set_random_tracks(3)
-	_set_random_style("balanced")
+	_set_random_style("circuit")
+	_set_gearbox("auto")
 	_set_selected_season("desierto")
 
 
@@ -1676,7 +1709,11 @@ func _refresh_summary_labels() -> void:
 			"parking_chaos":
 				_summary_mode_lbl.text = "🅿️ MODO: PARQUEO CAÓTICO (8 ZONAS)"
 			_:
-				_summary_mode_lbl.text = "🏁 CARRERA: %d TRAMOS · %d PISTA(S)" % [_rand_length, _rand_tracks]
+				var len_txt: String = {16: "CORTA", 24: "MEDIA", 34: "LARGA"}.get(_rand_length, "MEDIA")
+				if _rand_style == "circuit":
+					_summary_mode_lbl.text = "🏁 CIRCUITO %s · %d VUELTA(S) · CAJA %s" % [len_txt, _rand_tracks, _rand_gearbox.to_upper()]
+				else:
+					_summary_mode_lbl.text = "🏁 TRAMO A → B %s · CAJA %s" % [len_txt, _rand_gearbox.to_upper()]
 
 
 func _select_local_mode(mode_id: String) -> void:
@@ -1737,8 +1774,19 @@ func _set_random_tracks(tc: int) -> void:
 func _set_random_style(sid: String) -> void:
 	_rand_style = sid
 	for k in _style_btns.keys():
-		var col := Color("#22c55e") if str(k) == "balanced" else Color("#ec4899")
+		var col := Color("#22c55e") if str(k) == "circuit" else Color("#ec4899")
 		(_style_btns[k] as Button).add_theme_stylebox_override("normal", _toggle_style(str(k) == sid, col))
+	# Las vueltas solo aplican al circuito
+	for k in _tracks_btns.keys():
+		(_tracks_btns[k] as Button).disabled = (sid != "circuit")
+	_refresh_summary_labels()
+
+
+func _set_gearbox(gid: String) -> void:
+	_rand_gearbox = gid
+	for k in _gear_btns.keys():
+		(_gear_btns[k] as Button).add_theme_stylebox_override("normal", _toggle_style(str(k) == gid, Color("#facc15")))
+	_refresh_summary_labels()
 
 
 func _get_theme_color(sid: String) -> Color:
@@ -1784,6 +1832,7 @@ func _on_launch_local_pressed() -> void:
 		"length": _rand_length,
 		"tracks": _rand_tracks,
 		"style": _rand_style,
+		"gearbox": _rand_gearbox,
 		"season": _selected_season,
 		"seed": seed_val,
 	}

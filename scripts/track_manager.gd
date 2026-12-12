@@ -48,6 +48,7 @@ func clear_all() -> void:
 		child.queue_free()
 	placed_pieces.clear()
 	collapsed_pieces.clear()
+	is_lap_circuit = false
 	first_intact_piece_idx = 0
 	all_world_waypoints.clear()
 	start_piece = null
@@ -434,6 +435,67 @@ func generate_random_circuit(piece_count: int = 30, style: String = "balanced", 
 	return used_seed
 
 
+var is_lap_circuit: bool = false
+
+
+func generate_driving_track(layout: String, length_val: int, seed_val: int, season_id: String) -> int:
+	# Modo Carreras: carretera continua sin obstáculos (ver RaceTrackBuilder).
+	var rng := RandomNumberGenerator.new()
+	var used_seed := seed_val if seed_val != 0 else randi_range(1000, 99999)
+	rng.seed = used_seed
+	clear_all()
+	is_lap_circuit = (layout == "circuit")
+
+	start_piece = TrackCatalog.create_piece("start")
+	start_piece.placement_transform = Transform3D.IDENTITY
+	start_piece.transform = Transform3D.IDENTITY
+	_pieces_root.add_child(start_piece)
+	placed_pieces.append(start_piece)
+
+	var samples := RaceTrackBuilder.generate_centerline(layout, length_val, rng)
+	RaceTrackBuilder.apply_elevation(samples, rng, 3.2 if length_val >= 24 else 2.2)
+	var runoff_mat := _runoff_material(season_id)
+	for seg in RaceTrackBuilder.build_segments(samples, is_lap_circuit, runoff_mat):
+		_pieces_root.add_child(seg)
+		placed_pieces.append(seg)
+
+	if is_lap_circuit:
+		# En circuito se llega a la salida por detrás: quitar el muro trasero de la pieza "start".
+		for n in start_piece.get_children():
+			if n is Node3D and (n as Node3D).position.distance_to(Vector3(0.0, 0.45, 0.35)) < 0.05:
+				n.queue_free()
+		# La línea de salida es también la de meta: se cruza una vez por vuelta.
+		start_piece.add_trigger_area(Vector3(0.0, 1.6, -11.0), Vector3(9.6, 3.6, 1.2), "finish")
+		finish_piece = null
+		current_tip = Transform3D.IDENTITY
+	else:
+		current_tip = RaceTrackBuilder.frame_at(samples, samples.size() - 1)
+		finish_piece = TrackCatalog.create_piece("finish")
+		finish_piece.placement_transform = current_tip
+		finish_piece.transform = current_tip
+		_pieces_root.add_child(finish_piece)
+
+	_rebuild_waypoints()
+	track_updated.emit()
+	return used_seed
+
+
+func _runoff_material(season_id: String) -> StandardMaterial3D:
+	var col := Color("#4d7c3a") # pasto
+	match season_id:
+		"desierto", "agua":
+			col = Color("#d9b26f") # arena
+		"hielo", "nieve":
+			col = Color("#e2ecf5") # nieve
+		"lava":
+			col = Color("#3b2a2a") # basalto
+		"espacio", "futurista":
+			col = Color("#3b3360")
+		"forestal":
+			col = Color("#5c6b2e")
+	return TrackPiece._make_mat(col, 0.95, 0.0)
+
+
 func can_place_piece(piece_id: String) -> bool:
 	var probe := TrackCatalog.create_piece(piece_id)
 	var candidate_pts: Array[Vector3] = []
@@ -701,6 +763,11 @@ func _rebuild_waypoints() -> void:
 			all_world_waypoints.append(wp)
 	if is_instance_valid(finish_piece):
 		for wp in finish_piece.get_world_waypoints():
+			all_world_waypoints.append(wp)
+	if is_lap_circuit and is_instance_valid(start_piece):
+		# Circuito: repetir los waypoints de la recta de salida al final para que la IA
+		# y el progreso "vean" la línea de meta (z = -11) por delante al cerrar la vuelta.
+		for wp in start_piece.get_world_waypoints():
 			all_world_waypoints.append(wp)
 	refresh_biome_scenery()
 

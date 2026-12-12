@@ -14,6 +14,7 @@ signal boosted(car: CarController)
 signal bumped(car: CarController, strength: float)
 signal drift_tier_reached(car: CarController, tier: int)
 signal gear_shifted(car: CarController, new_gear: int)
+signal lap_completed(car: CarController, laps_done: int)
 signal checkpoint_reached(car: CarController, cp_index: int)
 
 @export var control_type: ControlType = ControlType.PLAYER_1
@@ -60,6 +61,12 @@ var has_checkpoint: bool = false
 var parkour_falls: int = 0
 var last_grounded_y: float = 0.0
 var rival_cars: Array[CarController] = []
+
+# Vueltas (modo Carreras en circuito)
+var lap_race: bool = false
+var laps_total: int = 1
+var lap: int = 0
+var on_runoff: bool = false
 
 # Avance en la pista (lo actualiza main.gd en el tick de física)
 var track_wp_idx: int = 0
@@ -367,6 +374,8 @@ func reset_to_transform(t: Transform3D) -> void:
 	track_wp_idx = 0
 	track_progress = 0.0
 	race_position = 1
+	lap = 0
+	on_runoff = false
 
 
 func respawn_on_track(t: Transform3D, wp_idx: int) -> void:
@@ -675,6 +684,11 @@ func _physics_process(delta: float) -> void:
 	var active_max := (boost_max_speed if boost_timer > 0.0 else max_speed) * skill_cap
 	throttle_input = throttle
 	var trans_mult := _update_transmission(delta, fwd_speed, throttle)
+	if on_runoff and on_floor:
+		# Zona de escape (pasto/arena): el carro pierde velocidad, salirse cuesta tiempo.
+		active_max *= 0.5
+		if fwd_speed > active_max:
+			fwd_speed = move_toward(fwd_speed, active_max, 22.0 * delta)
 	if manual_gearbox and fwd_speed > 0.0:
 		# Con caja manual, cada marcha tiene su velocidad máxima (corte de inyección).
 		active_max = minf(active_max, gear_top_speed(gear))
@@ -745,6 +759,7 @@ func _physics_process(delta: float) -> void:
 	floor_snap_length = 0.0 if (velocity.y > 0.6 or _was_on_ramp or _knockback_timer > 0.0) else 0.45
 
 	move_and_slide()
+	_detect_floor_surface()
 	_handle_car_collisions()
 	_check_overlapping_hazards()
 
@@ -758,6 +773,17 @@ func _physics_process(delta: float) -> void:
 		visible = false
 		collision_layer = 0
 		fell_off.emit(self)
+
+
+func _detect_floor_surface() -> void:
+	on_runoff = false
+	for i in range(get_slide_collision_count()):
+		var col := get_slide_collision(i)
+		if col.get_normal().y > 0.6:
+			var other := col.get_collider()
+			if other is Node and (other as Node).get_meta("surface", "") == "runoff":
+				on_runoff = true
+				return
 
 
 func _handle_car_collisions() -> void:
@@ -797,9 +823,31 @@ func _check_overlapping_hazards() -> void:
 			if is_instance_valid(mover):
 				apply_knockback(mover.get_push_vector(global_position, area.global_position))
 				break
-		elif t_type == "finish" and not has_finished and not has_fallen:
-			has_finished = true
-			finished_track.emit(self)
+		elif t_type == "finish":
+			_on_finish_line()
+
+
+func _on_finish_line() -> void:
+	if has_finished or has_fallen:
+		return
+	if not lap_race:
+		has_finished = true
+		finished_track.emit(self)
+		return
+	# Circuito: solo cuenta la vuelta si de verdad recorriste casi toda la pista.
+	if track_progress < 0.75:
+		return
+	lap += 1
+	if lap >= laps_total:
+		has_finished = true
+		finished_track.emit(self)
+		return
+	track_wp_idx = 0
+	track_progress = 0.0
+	safe_piece_idx = 0
+	ai_waypoint_idx = 0
+	_sync_bot_waypoint_ahead()
+	lap_completed.emit(self, lap)
 
 
 func _compute_bot_inputs(delta: float) -> Vector3:
@@ -1012,9 +1060,7 @@ func _on_trigger_area_entered(area: Area3D) -> void:
 			_ice_overlap_count += 1
 			is_on_ice = _ice_overlap_count > 0
 		"finish":
-			if not has_finished and not has_fallen:
-				has_finished = true
-				finished_track.emit(self)
+			_on_finish_line()
 		"loop_360":
 			if not _loop_active and _loop_cooldown <= 0.0 and area.has_meta("loop_piece"):
 				var lp: TrackPiece = area.get_meta("loop_piece")

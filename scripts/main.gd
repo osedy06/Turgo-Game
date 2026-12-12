@@ -83,6 +83,11 @@ var progress: ProgressManager = null
 var pause_menu: PauseMenu = null
 var _applying_net_event: bool = false
 var bot_difficulty: String = "normal" # facil / normal / dificil
+# Modo Carreras (pura conducción): usa GameMode.RANDOM_CIRCUIT con esta bandera
+var driving_mode: bool = false
+var driving_cfg: Dictionary = {"layout": "circuit", "length": 24, "laps": 3, "gearbox": "auto"}
+var _lap_start_time: float = 0.0
+var _best_lap_time: float = -1.0
 const BOT_SKILLS := {
 	"facil": [0.84, 0.81, 0.78],
 	"normal": [0.96, 0.93, 0.90],
@@ -210,6 +215,7 @@ func _init_racers() -> void:
 		c.boosted.connect(_on_car_boosted)
 		c.bumped.connect(_on_car_bumped)
 		c.drift_tier_reached.connect(_on_car_drift_tier)
+		c.lap_completed.connect(_on_car_lap_completed)
 		c.checkpoint_reached.connect(_on_car_checkpoint_reached)
 
 	_configure_roster()
@@ -335,6 +341,8 @@ func _get_local_car() -> CarController:
 
 
 func _configure_roster() -> void:
+	driving_mode = false
+	_reset_driving_flags()
 	if net != null and net.is_online:
 		var my_idx := clampi(net.my_slot_index, 0, racers.size() - 1)
 		for i in range(racers.size()):
@@ -423,14 +431,14 @@ func _update_race_progress() -> void:
 	var best_human_wp := -1
 	for c in racers:
 		if c.is_human() and not c.has_finished:
-			best_human_wp = maxi(best_human_wp, c.track_wp_idx)
+			best_human_wp = maxi(best_human_wp, c.lap * track_manager.all_world_waypoints.size() + c.track_wp_idx)
 	var rubber_k: float = BOT_RUBBER.get(bot_difficulty, 0.8)
 	for c in racers:
 		if c.control_type != CarController.ControlType.BOT:
 			continue
 		var target := 1.0
 		if best_human_wp >= 0:
-			var gap := float(best_human_wp - c.track_wp_idx)
+			var gap := float(best_human_wp - (c.lap * track_manager.all_world_waypoints.size() + c.track_wp_idx))
 			target = 1.0 + clampf(gap * 0.003, -0.08, 0.06) * rubber_k
 		c.ai_rubber = lerpf(c.ai_rubber, target, 0.02)
 
@@ -445,6 +453,8 @@ func _update_race_progress() -> void:
 			if fb < 0:
 				return true
 			return fa < fb
+		if a.lap != b.lap:
+			return a.lap > b.lap
 		if a.track_wp_idx != b.track_wp_idx:
 			return a.track_wp_idx > b.track_wp_idx
 		return a.safe_piece_idx > b.safe_piece_idx
@@ -752,10 +762,15 @@ func _process(delta: float) -> void:
 		if is_instance_valid(_space_decor_root) and _space_decor_root.visible:
 			_space_decor_root.global_position = Vector3(local_car.global_position.x * 0.88, 0.0, local_car.global_position.z * 0.88)
 		if weather:
-			weather.update_weather(delta, local_car.global_position, racers, track_manager, active_mode != GameMode.BUILD_RACE and active_mode != GameMode.GTA_PARKOUR)
+			weather.update_weather(delta, local_car.global_position, racers, track_manager, active_mode != GameMode.BUILD_RACE and active_mode != GameMode.GTA_PARKOUR and not driving_mode)
 		var progress := local_car.track_progress
 		if active_mode == GameMode.GTA_PARKOUR:
 			hud.update_parkour_stats(maxi(0, local_car.last_checkpoint_idx), parkour_total_checkpoints, local_car.parkour_falls, race_elapsed, progress)
+		elif driving_mode:
+			var lap_txt := "VUELTA %d / %d" % [mini(local_car.lap + 1, local_car.laps_total), local_car.laps_total] if local_car.lap_race else "TRAMO A → B"
+			var info_txt := "CAJA %s" % ("MANUAL" if local_car.manual_gearbox else "AUTO")
+			var lap_time := race_elapsed - _lap_start_time
+			hud.update_driving_stats(lap_txt, info_txt, "VUELTA: %.1fs%s" % [lap_time, ("  ·  MEJOR: %.2fs" % _best_lap_time) if _best_lap_time > 0.0 else ""], race_elapsed, progress)
 		else:
 			hud.update_top_stats(current_round, active_max_rounds, endless_mode, track_manager.get_track_piece_count(), _get_lead_score(), race_elapsed, progress)
 		hud.update_telemetry(local_car.current_speed_kmh, local_car.boost_timer > 0.0, local_car.is_drifting, local_car.drift_charge >= 0.55, local_car.is_on_ice, local_car.gear, local_car.manual_gearbox)
@@ -884,6 +899,8 @@ func _leave_to_menu() -> void:
 
 func _return_to_menu() -> void:
 	state = GameState.MENU
+	driving_mode = false
+	_reset_driving_flags()
 	cup_active = false
 	if weather:
 		weather.stop_and_reset()
@@ -938,6 +955,11 @@ func _advance_cup_act() -> void:
 
 
 func _start_random_circuit_mode(cfg: Dictionary = {}) -> void:
+	var style_req: String = str(cfg.get("style", ""))
+	if style_req == "circuit" or style_req == "sprint":
+		_start_driving_race(cfg)
+		return
+	driving_mode = false
 	active_mode = GameMode.RANDOM_CIRCUIT
 	_show_garage_turntable(false)
 	_configure_roster()
@@ -959,6 +981,47 @@ func _start_random_circuit_mode(cfg: Dictionary = {}) -> void:
 	current_random_seed = track_manager.generate_random_circuit(length_val, style_val, seed_val, active_season)
 	hud.show_toast("🏁 PISTA %d / %d · %s · %d tramos" % [current_round, active_max_rounds, weather.get_season_badge_text(), track_manager.get_track_piece_count()], weather.get_season_accent_color())
 	_start_race_countdown()
+
+
+func _start_driving_race(cfg: Dictionary) -> void:
+	# CARRERAS: pistas de curvas sin obstáculos, circuito con vueltas o tramo A → B,
+	# caja automática o manual.
+	active_mode = GameMode.RANDOM_CIRCUIT
+	_show_garage_turntable(false)
+	_configure_roster() # (reinicia driving_mode; se activa justo después)
+	driving_mode = true
+	_reset_scores()
+	_clear_parking_arena()
+	_clear_collapse_arena()
+	current_round = 1
+	endless_mode = false
+	active_max_rounds = 1
+	var sea: String = str(cfg.get("season", active_season))
+	_apply_season_theme(sea)
+	var layout: String = "circuit" if str(cfg.get("style", "circuit")) == "circuit" else "sprint"
+	var length_val := int(cfg.get("length", 24))
+	var laps := clampi(int(cfg.get("tracks", 3)), 1, 9) if layout == "circuit" else 1
+	var manual := str(cfg.get("gearbox", "auto")) == "manual"
+	driving_cfg = {"layout": layout, "length": length_val, "laps": laps, "gearbox": "manual" if manual else "auto"}
+	current_random_seed = track_manager.generate_driving_track(layout, length_val, int(cfg.get("seed", 0)), active_season)
+	for c in racers:
+		c.lap_race = (layout == "circuit")
+		c.laps_total = laps
+		c.lap = 0
+		# Aceleración más progresiva: aquí gana quien maneja mejor, no quien acelera más.
+		c.accel_scale = 0.42
+		c.manual_gearbox = manual and c.is_human()
+	var lay_txt := "CIRCUITO · %d VUELTA(S)" % laps if layout == "circuit" else "TRAMO A → B"
+	hud.show_toast("🏁 %s · Caja %s · Semilla #%d" % [lay_txt, "MANUAL (E/Q)" if manual else "AUTOMÁTICA", current_random_seed], weather.get_season_accent_color())
+	_start_race_countdown()
+
+
+func _reset_driving_flags() -> void:
+	for c in racers:
+		c.lap_race = false
+		c.laps_total = 1
+		c.accel_scale = 1.0
+		c.manual_gearbox = false
 
 
 func _advance_series_track() -> void:
@@ -1279,6 +1342,8 @@ func _assign_remaining_finish_positions() -> void:
 	if unfinished.is_empty():
 		return
 	unfinished.sort_custom(func(a: CarController, b: CarController) -> bool:
+		if a.lap != b.lap:
+			return a.lap > b.lap
 		if a.track_wp_idx != b.track_wp_idx:
 			return a.track_wp_idx > b.track_wp_idx
 		return a.safe_piece_idx > b.safe_piece_idx
@@ -1567,10 +1632,17 @@ func _run_countdown_sequence(target_state: GameState, go_text: String) -> void:
 	if target_state == GameState.RACE:
 		_local_finish_time = -1.0
 		_last_record_line = ""
-		if weather:
+		_lap_start_time = 0.0
+		_best_lap_time = -1.0
+		if weather and driving_mode:
+			# En Carreras no hay viento, tormentas ni pista que se derrumba: pura conducción.
+			weather.stop_and_reset()
+		elif weather:
 			weather.start_dynamic_race_weather()
 		if ghost and (active_mode == GameMode.RANDOM_CIRCUIT or active_mode == GameMode.QUICK_RACE or active_mode == GameMode.TURBO_CUP):
 			var key := "mega_28" if active_mode == GameMode.QUICK_RACE else "seed_%d" % current_random_seed
+			if driving_mode:
+				key = "drive_%s_%d_L%d_%d" % [driving_cfg["layout"], driving_cfg["length"], driving_cfg["laps"], current_random_seed]
 			var best_t := ghost.begin_run(key)
 			if best_t > 0.0:
 				hud.show_toast("👻 Fantasma de Récord activo (%.2fs) — ¡Supéralo!" % best_t, Color("#00f5d4"))
@@ -1677,6 +1749,20 @@ func _on_car_bumped(c: CarController, strength: float) -> void:
 	if c.is_human():
 		cam.add_shake(clampf(strength * 0.032, 0.25, 0.85))
 		sfx.play("bump")
+
+
+func _on_car_lap_completed(c: CarController, laps_done: int) -> void:
+	if c == _get_local_car():
+		var lt := race_elapsed - _lap_start_time
+		_lap_start_time = race_elapsed
+		if _best_lap_time < 0.0 or lt < _best_lap_time:
+			_best_lap_time = lt
+			hud.show_toast("⏱ ¡Mejor vuelta! %.2fs" % lt, Color("#00f5d4"))
+	if c.is_human():
+		var left := c.laps_total - laps_done
+		var txt := "🏁 ¡ÚLTIMA VUELTA!" if left == 1 else "🔁 Vuelta %d / %d" % [laps_done + 1, c.laps_total]
+		hud.show_toast("%s  (%s)" % [txt, c.player_name], Color("#38bdf8"))
+		sfx.play("park", 0.0)
 
 
 func _on_car_drift_tier(c: CarController, tier: int) -> void:
