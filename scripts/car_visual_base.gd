@@ -101,6 +101,61 @@ enum RoofAccessory {
 		show_underglow = value
 		_apply_style()
 
+# Tuneo de pintura: acabado (0 brillante, 1 metálico, 2 mate, 3 cromo) y
+# vinilo (0 liso, 1 doble franja, 2 dos tonos, 3 cuadros, 4 rayo lateral).
+@export var paint_finish: int = 0:
+	set(value):
+		paint_finish = value
+		_apply_colors()
+@export var livery: int = 0:
+	set(value):
+		livery = value
+		_apply_colors()
+
+const PAINT_SHADER_CODE := """
+shader_type spatial;
+uniform vec4 body_col : source_color = vec4(1.0, 0.3, 0.2, 1.0);
+uniform vec4 second_col : source_color = vec4(1.0);
+uniform float metal = 0.3;
+uniform float rough = 0.24;
+uniform float flake = 0.0;
+uniform int livery = 0;
+uniform mat4 car_inv;
+varying vec3 cpos;
+void vertex() {
+	vec3 w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	cpos = (car_inv * vec4(w, 1.0)).xyz;
+}
+void fragment() {
+	float m = 0.0;
+	if (livery == 1) {
+		float ax = abs(cpos.x);
+		m = step(0.06, ax) * step(ax, 0.19);
+	} else if (livery == 2) {
+		m = 1.0 - step(0.62, cpos.y);
+	} else if (livery == 3) {
+		vec3 q = floor(cpos * 5.0);
+		m = mod(q.x + q.y + q.z, 2.0);
+	} else if (livery == 4) {
+		float band = abs((cpos.y - 0.6) + cpos.z * 0.32);
+		m = step(0.38, abs(cpos.x)) * (1.0 - step(0.08, band));
+	}
+	ALBEDO = mix(body_col.rgb, second_col.rgb, m);
+	METALLIC = metal;
+	float n = fract(sin(dot(floor(cpos * 70.0), vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+	ROUGHNESS = clamp(rough + (n - 0.5) * flake, 0.02, 1.0);
+	SPECULAR = 0.6;
+}
+"""
+const FINISH_PRESETS := [
+	{"metal": 0.25, "rough": 0.16, "flake": 0.0}, # brillante
+	{"metal": 0.7, "rough": 0.32, "flake": 0.14}, # metálico con escarcha
+	{"metal": 0.0, "rough": 0.88, "flake": 0.0}, # mate
+	{"metal": 1.0, "rough": 0.06, "flake": 0.0}, # cromo
+]
+static var _paint_shader: Shader = null
+var _mat_body_paint: ShaderMaterial
+
 var body_pivot: Node3D
 var _wheels_root: Node3D
 var _wheel_pivots: Array[Node3D] = []
@@ -153,6 +208,8 @@ func _ready() -> void:
 
 
 func _process(_delta: float) -> void:
+	if _mat_body_paint:
+		_mat_body_paint.set_shader_parameter("car_inv", global_transform.affine_inverse())
 	if roof_accessory == RoofAccessory.SIREN and _siren_red_mat and _siren_blue_mat:
 		var pulse := sin(Time.get_ticks_msec() * 0.014) > 0.0
 		_siren_red_mat.emission_energy_multiplier = 3.2 if pulse else 0.3
@@ -228,6 +285,17 @@ func _apply_colors() -> void:
 		return
 	if _mat_body:
 		_mat_body.albedo_color = body_color
+		var fp: Dictionary = FINISH_PRESETS[clampi(paint_finish, 0, FINISH_PRESETS.size() - 1)]
+		_mat_body.metallic = fp["metal"]
+		_mat_body.roughness = fp["rough"]
+	if _mat_body_paint:
+		var fp2: Dictionary = FINISH_PRESETS[clampi(paint_finish, 0, FINISH_PRESETS.size() - 1)]
+		_mat_body_paint.set_shader_parameter("body_col", body_color)
+		_mat_body_paint.set_shader_parameter("second_col", secondary_color)
+		_mat_body_paint.set_shader_parameter("metal", fp2["metal"])
+		_mat_body_paint.set_shader_parameter("rough", fp2["rough"])
+		_mat_body_paint.set_shader_parameter("flake", fp2["flake"])
+		_mat_body_paint.set_shader_parameter("livery", livery)
 	if _mat_secondary:
 		_mat_secondary.albedo_color = secondary_color
 	if _mat_neon:
@@ -361,6 +429,11 @@ func _build_car_mesh() -> void:
 	_flame_nodes.clear()
 
 	_mat_body = _make_mat(body_color, 0.24, 0.30)
+	if _paint_shader == null:
+		_paint_shader = Shader.new()
+		_paint_shader.code = PAINT_SHADER_CODE
+	_mat_body_paint = ShaderMaterial.new()
+	_mat_body_paint.shader = _paint_shader
 	_mat_secondary = _make_mat(secondary_color, 0.28, 0.18)
 	_mat_neon = _make_mat(accent_neon_color, 0.18, 0.08, accent_neon_color, 2.3)
 	_mat_accent_paint = _make_mat(accent_neon_color, 0.26, 0.14)
@@ -634,7 +707,7 @@ func _override_glb_materials(node: Node) -> void:
 					continue
 				var mname := orig.resource_name
 				if mname.begins_with("Mat_Body"):
-					mi.set_surface_override_material(s_idx, _mat_body)
+					mi.set_surface_override_material(s_idx, _mat_body_paint)
 				elif mname.begins_with("Mat_Accent"):
 					mi.set_surface_override_material(s_idx, _mat_accent_paint)
 				elif mname.begins_with("Mat_Secondary"):

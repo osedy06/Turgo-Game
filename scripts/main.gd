@@ -225,7 +225,43 @@ func _init_racers() -> void:
 		c.lap_completed.connect(_on_car_lap_completed)
 		c.checkpoint_reached.connect(_on_car_checkpoint_reached)
 
+	_load_garage()
 	_configure_roster()
+
+
+const GARAGE_SAVE_PATH := "user://garage.cfg"
+const GARAGE_KEYS := ["body", "secondary", "neon", "rim", "style", "wheels", "accessory", "finish", "livery"]
+
+
+# Guarda el diseño de los carros de los jugadores (P1 y P2) para que no se pierda al cerrar el juego.
+func _save_garage() -> void:
+	var cfg := ConfigFile.new()
+	for i in range(mini(2, racer_appearances.size())):
+		var app: Dictionary = racer_appearances[i]
+		for k in GARAGE_KEYS:
+			if app.has(k):
+				cfg.set_value("slot_%d" % i, k, app[k])
+	cfg.save(GARAGE_SAVE_PATH)
+
+
+func _load_garage() -> void:
+	var cfg := ConfigFile.new()
+	if cfg.load(GARAGE_SAVE_PATH) != OK:
+		return
+	for i in range(mini(2, racer_appearances.size())):
+		var sec := "slot_%d" % i
+		if not cfg.has_section(sec):
+			continue
+		var app: Dictionary = racer_appearances[i].duplicate()
+		for k in GARAGE_KEYS:
+			if cfg.has_section_key(sec, k):
+				var v = cfg.get_value(sec, k)
+				if k in ["body", "secondary", "neon", "rim"]:
+					if v is Color:
+						app[k] = v
+				elif typeof(v) == TYPE_INT or typeof(v) == TYPE_FLOAT:
+					app[k] = int(v)
+		racer_appearances[i] = app
 
 
 func _apply_appearance_to_racer(idx: int) -> void:
@@ -239,7 +275,9 @@ func _apply_appearance_to_racer(idx: int) -> void:
 		app["rim"],
 		int(app.get("style", 0)) as CarVisualBase.BodyStyle,
 		int(app.get("wheels", 0)) as CarVisualBase.WheelStyle,
-		int(app.get("accessory", 0)) as CarVisualBase.RoofAccessory
+		int(app.get("accessory", 0)) as CarVisualBase.RoofAccessory,
+		int(app.get("finish", 0)),
+		int(app.get("livery", 0))
 	)
 
 
@@ -315,8 +353,95 @@ func _show_garage_turntable(show: bool) -> void:
 		v_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		_garage_turntable.add_child(v_ring)
 
+		_build_garage_showroom(_garage_turntable)
+
 	if is_instance_valid(_garage_turntable):
 		_garage_turntable.visible = show
+	# Sala de exhibición limpia: se oculta la pista y el paisaje mientras estás en el garaje.
+	var scenic := get_node_or_null("ScenicBackdrop") as Node3D
+	if scenic:
+		scenic.visible = not show
+	if is_instance_valid(track_manager):
+		track_manager.visible = not show
+
+
+# Piso oscuro, paredes curvas y focos de estudio para que el carro luzca solo.
+func _build_garage_showroom(root: Node3D) -> void:
+	var floor_mat := StandardMaterial3D.new()
+	floor_mat.albedo_color = Color("#0b1220")
+	floor_mat.metallic = 0.0
+	floor_mat.roughness = 0.4
+	var floor_mi := MeshInstance3D.new()
+	var fm := CylinderMesh.new()
+	fm.top_radius = 26.0
+	fm.bottom_radius = 26.0
+	fm.height = 0.1
+	fm.radial_segments = 48
+	floor_mi.mesh = fm
+	floor_mi.position.y = -0.12
+	floor_mi.material_override = floor_mat
+	root.add_child(floor_mi)
+
+	# Rayas del piso tipo taller
+	var stripe_mat := VisualProps.make_emissive_mat(Color("#f59e0b"), 0.9, 0.4)
+	for k in range(8):
+		var a := TAU * float(k) / 8.0
+		var st := MeshInstance3D.new()
+		var sb := BoxMesh.new()
+		sb.size = Vector3(0.22, 0.02, 6.0)
+		st.mesh = sb
+		st.position = Vector3(sin(a) * 8.0, -0.06, cos(a) * 8.0)
+		st.rotation.y = a
+		st.material_override = stripe_mat
+		st.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(st)
+
+	# Pared cilíndrica oscura (se ve desde dentro)
+	var wall_mat := StandardMaterial3D.new()
+	wall_mat.albedo_color = Color("#0a0f1c")
+	wall_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	wall_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var wall := MeshInstance3D.new()
+	var wm := CylinderMesh.new()
+	wm.top_radius = 24.0
+	wm.bottom_radius = 24.0
+	wm.height = 30.0
+	wm.radial_segments = 48
+	wm.cap_top = false
+	wm.cap_bottom = false
+	wall.mesh = wm
+	wall.position.y = 14.9
+	wall.material_override = wall_mat
+	wall.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(wall)
+
+	# Franjas de neón en la pared
+	var neon_cols := [Color("#00f5d4"), Color("#f43f5e")]
+	for j in range(2):
+		var band := MeshInstance3D.new()
+		var tm := TorusMesh.new()
+		tm.inner_radius = 23.7
+		tm.outer_radius = 23.9
+		tm.rings = 64
+		tm.ring_segments = 4
+		band.mesh = tm
+		band.position.y = 2.2 + 3.2 * float(j)
+		band.material_override = VisualProps.make_emissive_mat(neon_cols[j], 2.4, 0.2)
+		band.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(band)
+
+	# Focos de estudio
+	for k in range(3):
+		var a := TAU * float(k) / 3.0 + 0.4
+		var spot := SpotLight3D.new()
+		spot.position = Vector3(sin(a) * 6.5, 7.5, cos(a) * 6.5)
+		root.add_child(spot)
+		spot.look_at_from_position(spot.position + root.global_position, root.global_position + Vector3(0, 0.6, 0), Vector3.UP)
+		spot.spot_range = 16.0
+		spot.spot_angle = 28.0
+		spot.light_energy = 2.6
+		spot.light_color = Color(1.0, 0.96, 0.9)
+		spot.shadow_enabled = k == 0
 
 
 func _on_garage_slot_selected(slot_idx: int) -> void:
@@ -334,6 +459,7 @@ func _on_garage_appearance_changed(slot_idx: int, appearance: Dictionary) -> voi
 	var idx := clampi(slot_idx, 0, 1)
 	racer_appearances[idx] = appearance.duplicate()
 	_apply_appearance_to_racer(idx)
+	_save_garage()
 
 
 func _on_player_count_changed(count: int) -> void:

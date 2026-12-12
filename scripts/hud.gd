@@ -49,6 +49,7 @@ var _garage_slot_btns: Array[Button] = []
 var _garage_style_btns: Array[Button] = []
 var _garage_wheel_btns: Array[Button] = []
 var _garage_acc_btns: Array[Button] = []
+var _garage_opt_btns: Dictionary = {} # "finish"/"livery" -> Array[Button]
 var _garage_stat_bars: Array[ProgressBar] = []
 var _garage_perk_lbl: Label
 var _garage_active_slot: int = 0
@@ -239,6 +240,11 @@ func sync_garage_state(slot_index: int, appearance: Dictionary) -> void:
 	var ac_idx: int = int(_garage_state.get("accessory", 0))
 	for i in range(_garage_acc_btns.size()):
 		_garage_acc_btns[i].add_theme_stylebox_override("normal", _toggle_style(i == ac_idx, Color("#ec4899")))
+	for key in _garage_opt_btns.keys():
+		var sel: int = int(_garage_state.get(key, 0))
+		var btns: Array = _garage_opt_btns[key]
+		for i in range(btns.size()):
+			(btns[i] as Button).add_theme_stylebox_override("normal", _toggle_style(i == sel, Color("#a855f7")))
 	_update_garage_class_card(st_idx)
 
 
@@ -2166,10 +2172,15 @@ func _build_garage_panel() -> void:
 		acc_row.add_child(ab)
 		_garage_acc_btns.append(ab)
 
+	# Tuneo de pintura: acabado y vinilo
+	_add_garage_option_row(gv, "ACABADO DE PINTURA", "finish", ["✨ Brillante", "💎 Metálico", "🌑 Mate", "🪞 Cromo"])
+	_add_garage_option_row(gv, "VINILO / DISEÑO", "livery", ["Liso", "Doble franja", "Dos tonos", "Cuadros", "Rayo"])
+
 	# Color swatch rows
 	var body_palette: Array[Color] = [
 		Color("#ff4d2e"), Color("#38bdf8"), Color("#facc15"), Color("#a855f7"),
 		Color("#22c55e"), Color("#ff6b00"), Color("#ec4899"), Color("#f8fafc"), Color("#1e293b"),
+		Color("#0ea5e9"), Color("#be123c"), Color("#84cc16"), Color("#d4af37"),
 	]
 	var stripe_palette: Array[Color] = [
 		Color("#f8fafc"), Color("#0f172a"), Color("#ffd166"), Color("#00f5d4"),
@@ -2203,6 +2214,8 @@ func _build_garage_panel() -> void:
 		_garage_state["style"] = randi() % 5
 		_garage_state["wheels"] = randi() % 4
 		_garage_state["accessory"] = randi() % 4
+		_garage_state["finish"] = randi() % 4
+		_garage_state["livery"] = randi() % 5
 		sync_garage_state(_garage_active_slot, _garage_state)
 		garage_appearance_changed.emit(_garage_active_slot, _garage_state)
 	)
@@ -2213,6 +2226,30 @@ func _build_garage_panel() -> void:
 	done_btn.custom_minimum_size = Vector2(0, 42)
 	done_btn.pressed.connect(func(): close_garage_pressed.emit())
 	actions.add_child(done_btn)
+
+
+func _add_garage_option_row(gv: VBoxContainer, title: String, key: String, names: Array) -> void:
+	gv.add_child(_make_label(title, 12, Color("#94a3b8")))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	gv.add_child(row)
+	var btns: Array = []
+	for i in range(names.size()):
+		var b := Button.new()
+		b.text = str(names[i])
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.custom_minimum_size = Vector2(0, 34)
+		b.add_theme_font_size_override("font_size", 12)
+		b.add_theme_color_override("font_color", Color.WHITE)
+		var v := i
+		b.pressed.connect(func():
+			_garage_state[key] = v
+			sync_garage_state(_garage_active_slot, _garage_state)
+			garage_appearance_changed.emit(_garage_active_slot, _garage_state)
+		)
+		row.add_child(b)
+		btns.append(b)
+	_garage_opt_btns[key] = btns
 
 
 func _update_garage_class_card(style_idx: int) -> void:
@@ -2235,8 +2272,9 @@ func _update_garage_class_card(style_idx: int) -> void:
 
 func _add_swatch_section(parent: VBoxContainer, title: String, key: String, colors: Array[Color]) -> void:
 	parent.add_child(_make_label(title, 13, Color("#94a3b8")))
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 7)
+	var row := HFlowContainer.new() # se acomoda en varias filas si hay muchos colores
+	row.add_theme_constant_override("h_separation", 7)
+	row.add_theme_constant_override("v_separation", 6)
 	parent.add_child(row)
 	for col in colors:
 		var btn := Button.new()

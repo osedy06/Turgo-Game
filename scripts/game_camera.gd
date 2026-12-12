@@ -90,8 +90,11 @@ func _process(delta: float) -> void:
 		CamMode.GARAGE:
 			_title_angle += delta * 0.48
 			var g_center := garage_target.global_position if is_instance_valid(garage_target) else Vector3(0.0, 0.8, -7.5)
-			desired_look = g_center + Vector3(1.1, 0.7, 0.0)
-			target_pos = g_center + Vector3(sin(_title_angle) * 5.6, 2.55, cos(_title_angle) * 5.6)
+			# El carro queda a la izquierda de la pantalla, lejos del panel del garaje.
+			var g_dir := Vector3(sin(_title_angle), 0.0, cos(_title_angle))
+			var g_right := Vector3.UP.cross(g_dir)
+			desired_look = g_center + g_right * 1.9 + Vector3(0.0, 0.45, 0.0)
+			target_pos = g_center + g_dir * 7.0 + Vector3(0.0, 2.4, 0.0)
 			target_fov = 40.0
 
 		CamMode.BUILD:
