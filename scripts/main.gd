@@ -2295,7 +2295,7 @@ func _refresh_scenic_island_clearance() -> void:
 			if ipos.length() < 38.0:
 				blocked = true
 		else:
-			for wp in track_manager.all_world_waypoints:
+			for wp in track_manager.all_world_waypoints + track_manager.extra_clear_points:
 				if ipos.distance_to(Vector2(wp.x, wp.z)) < min_dist:
 					blocked = true
 					break

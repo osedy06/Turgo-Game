@@ -24,6 +24,8 @@ const KICK_SAMPLES := 2
 const GAP_SAMPLES := 3 # 6 m de vacío
 const LAND_DROP := 0.8 # el aterrizaje queda un poco más bajo que la punta del trampolín
 const CP_SAMPLES := 6
+const PAD_W := 19.5 # plataformas de checkpoint anchas: de aquí salen y llegan las rutas alternas
+const BRANCH_OFFSET := 7.0
 const END_RESERVE := 14
 const CAR_HALF_WIDTH := 0.71
 const SUPPORT_BOTTOM_Y := -48.0
@@ -40,6 +42,25 @@ static func difficulty_for_theme(theme_id: String) -> int:
 
 
 static func generate(rng: RandomNumberGenerator, difficulty: int) -> Dictionary:
+	# Se prueban varios trazados y se queda el que deja más tramos con ruta alterna.
+	var best: Dictionary = {}
+	var best_score := -1
+	for _attempt in range(8):
+		var r := _generate_once(rng, difficulty)
+		var covered := {}
+		for b in r["branches"]:
+			covered[b["cp_from"]] = true
+		var sections: int = maxi(1, (r["checkpoints"] as Array).size() - 1)
+		var score: int = covered.size() * 10 + (r["branches"] as Array).size()
+		if score > best_score:
+			best_score = score
+			best = r
+		if covered.size() >= sections and (r["branches"] as Array).size() >= sections + 1:
+			break
+	return best
+
+
+static func _generate_once(rng: RandomNumberGenerator, difficulty: int) -> Dictionary:
 	# El trazado se arma con tramos rectos y arcos: los saltos, vigas y checkpoints van
 	# siempre en recta; las cornisas van en curva (más miedo) y las rampas en cualquiera.
 	var d := clampi(difficulty, 0, 5)
@@ -64,7 +85,7 @@ static func generate(rng: RandomNumberGenerator, difficulty: int) -> Dictionary:
 	while (w["samples"] as PackedVector3Array).size() * STEP < target:
 		if since_cp >= 3:
 			var cp_from: int = (w["kinds"] as PackedInt32Array).size()
-			_straight(w, CP_SAMPLES, Kind.CHECKPOINT, 10.5, 0.0)
+			_straight(w, CP_SAMPLES, Kind.CHECKPOINT, PAD_W, 0.0)
 			checkpoints.append(cp_from + CP_SAMPLES / 2)
 			since_cp = 0
 			last_kind = Kind.CHECKPOINT
@@ -148,8 +169,276 @@ static func generate(rng: RandomNumberGenerator, difficulty: int) -> Dictionary:
 				acc += widths[k + o]
 				cnt += 1
 		smooth[k] = acc / float(cnt)
+	# Plataformas de checkpoint con bordes rectos (las rutas alternas se conectan en sus costados)
+	for c in checkpoints:
+		for j in range(c - CP_SAMPLES / 2 + 1, c + CP_SAMPLES / 2):
+			smooth[j] = PAD_W
 
-	return {"samples": samples, "kinds": kinds, "widths": smooth, "checkpoints": checkpoints, "hops": w["hops"]}
+	var route := {"samples": samples, "kinds": kinds, "widths": smooth, "checkpoints": checkpoints, "hops": w["hops"]}
+	route["branches"] = _make_branches(rng, route, d)
+	return route
+
+
+# ---------------------------------------------------------------------------
+# Rutas alternas: entre dos checkpoints salen caminos por los costados de la plataforma
+# (saltos, vigas o escalones) que vuelven a la siguiente plataforma. Mismo objetivo,
+# distinto camino. Los bots siguen la ruta principal.
+const BRANCH_STYLES := ["saltos", "vigas", "escalones"]
+const BRANCH_NAMES := {"saltos": "RUTA DE SALTOS", "vigas": "RUTA DE VIGAS", "escalones": "RUTA DE ESCALONES"}
+
+
+static func _make_branches(rng: RandomNumberGenerator, route: Dictionary, d: int) -> Array:
+	var samples: PackedVector3Array = route["samples"]
+	var widths: PackedFloat32Array = route["widths"]
+	var cps: Array[int] = route["checkpoints"]
+	var out: Array = []
+	var built: Array = [] # muestras de ramas ya hechas (para que no se crucen entre sí)
+	for ci in range(cps.size() - 1):
+		# Las ramas nacen y llegan en la parte ancha (y plana) de cada plataforma
+		var a_idx := cps[ci] + CP_SAMPLES / 2 - 1
+		var b_idx := cps[ci + 1] - CP_SAMPLES / 2 + 1
+		var sides := [1.0, -1.0]
+		if rng.randf() < 0.5:
+			sides = [-1.0, 1.0]
+		var styles := BRANCH_STYLES.duplicate()
+		for t in range(styles.size()):
+			var j := rng.randi_range(t, styles.size() - 1)
+			var tmp = styles[t]
+			styles[t] = styles[j]
+			styles[j] = tmp
+		var made := 0
+		for side in sides:
+			for style in styles:
+				var br := _try_branch(rng, samples, widths, a_idx, b_idx, side, style, d, built)
+				if not br.is_empty():
+					br["cp_from"] = ci + 1
+					out.append(br)
+					built.append(br["samples"])
+					styles.erase(style)
+					made += 1
+					break
+	return out
+
+
+static func _try_branch(rng: RandomNumberGenerator, samples: PackedVector3Array, widths: PackedFloat32Array, a_idx: int, b_idx: int, side: float, style: String, d: int, others: Array) -> Dictionary:
+	var fa := RaceTrackBuilder.frame_at(samples, a_idx)
+	var fb := RaceTrackBuilder.frame_at(samples, b_idx)
+	var dir0 := -fa.basis.z
+	dir0.y = 0.0
+	dir0 = dir0.normalized()
+	var dir1 := -fb.basis.z
+	dir1.y = 0.0
+	dir1 = dir1.normalized()
+	var r0 := Vector3(-dir0.z, 0.0, dir0.x)
+	var r1 := Vector3(-dir1.z, 0.0, dir1.x)
+	var pa := samples[a_idx] + r0 * side * BRANCH_OFFSET
+	var pb := samples[b_idx] + r1 * side * BRANCH_OFFSET
+	pa.y = samples[a_idx].y
+	pb.y = samples[b_idx].y
+	var ends := 4
+	var ya := pa.y
+	var yb := pb.y
+	pa.y = 0.0
+	pb.y = 0.0
+	var a2 := pa + dir0 * STEP * float(ends)
+	var b2 := pb - dir1 * STEP * float(ends)
+	var chord := b2 - a2
+	chord.y = 0.0
+	var L := chord.length()
+	if L < 30.0:
+		return {}
+	var perp := Vector3(-chord.z, 0.0, chord.x).normalized()
+	for bulge in [6.0, 10.0, 16.0, 23.0, 30.0, 40.0, 52.0]:
+		# Curva Bezier con una panza hacia el costado elegido
+		var dense: Array[Vector3] = []
+		var c1 := a2 + dir0 * L * 0.35
+		var c2 := b2 - dir1 * L * 0.35
+		for k in range(161):
+			var t := float(k) / 160.0
+			var u := 1.0 - t
+			var p := a2 * (u * u * u) + c1 * (3.0 * u * u * t) + c2 * (3.0 * u * t * t) + b2 * (t * t * t)
+			p += perp * side * bulge * pow(sin(PI * t), 2.0)
+			p.y = 0.0
+			dense.append(p)
+		var acc: Array[float] = [0.0]
+		for k in range(1, dense.size()):
+			acc.append(acc[k - 1] + dense[k].distance_to(dense[k - 1]))
+		var total: float = acc.back()
+		var nmid := maxi(6, int(round(total / STEP)))
+		var pts := PackedVector3Array()
+		for k in range(ends + 1):
+			pts.append(pa + dir0 * STEP * float(k))
+		var di := 0
+		for k in range(1, nmid):
+			var target := total * float(k) / float(nmid)
+			while di < acc.size() - 2 and acc[di + 1] < target:
+				di += 1
+			var f := (target - acc[di]) / maxf(0.001, acc[di + 1] - acc[di])
+			pts.append(dense[di].lerp(dense[di + 1], f))
+		for k in range(ends + 1):
+			pts.append(b2 + dir1 * STEP * float(k))
+		# Curvatura: radio mínimo ~15 m
+		var ok := true
+		for k in range(1, pts.size() - 1):
+			var v0 := pts[k] - pts[k - 1]
+			var v1 := pts[k + 1] - pts[k]
+			if v0.length() < 0.5 or v1.length() < 0.5 or rad_to_deg(v0.angle_to(v1)) > 9.0:
+				ok = false
+				break
+		if not ok:
+			continue
+		# Separación de la ruta principal y de otras ramas
+		for k in range(ends + 1, pts.size() - ends - 1):
+			for m in range(samples.size()):
+				if (m >= a_idx - CP_SAMPLES and m <= a_idx) or (m >= b_idx and m <= b_idx + CP_SAMPLES):
+					continue # las plataformas de checkpoint (de ahí sale y ahí llega la rama)
+				var dd := Vector2(pts[k].x - samples[m].x, pts[k].z - samples[m].z).length()
+				var near_end := k < ends + 8 or k > pts.size() - ends - 9
+				if dd < widths[m] * 0.5 + (2.9 if near_end else 3.6):
+					ok = false
+					break
+			if not ok:
+				break
+			for ob in others:
+				for q in (ob as PackedVector3Array):
+					if Vector2(pts[k].x - q.x, pts[k].z - q.z).length() < 8.0:
+						ok = false
+						break
+				if not ok:
+					break
+			if not ok:
+				break
+		if not ok:
+			continue
+		var br := _fill_branch(pts, ends, style, d, ya, yb)
+		if not br.is_empty():
+			br["style"] = style
+			br["side"] = side
+			return br
+	return {}
+
+
+static func _fill_branch(pts: PackedVector3Array, ends: int, style: String, d: int, y0: float, y1: float) -> Dictionary:
+	var n := pts.size()
+	var segs := n - 1
+	var kinds := PackedInt32Array()
+	var widths := PackedFloat32Array()
+	kinds.resize(segs)
+	widths.resize(segs)
+	for k in range(segs):
+		kinds[k] = Kind.FLAT
+		widths[k] = 5.8
+	var hops: Array[int] = []
+	var k := ends + 2
+	var last := segs - ends - 2
+	match style:
+		"saltos":
+			# Los saltos solo van donde la rama es casi recta (en el aire no se dobla)
+			var turn := PackedFloat32Array()
+			turn.resize(n)
+			for q in range(1, n - 1):
+				var v0 := pts[q] - pts[q - 1]
+				var v1 := pts[q + 1] - pts[q]
+				turn[q] = rad_to_deg(v0.angle_to(v1))
+			while k + 13 <= last:
+				var straight := true
+				for q in range(k + 2, k + 15):
+					if q < n and turn[q] > 2.2:
+						straight = false
+						break
+				if not straight:
+					k += 1
+					continue
+				for q in range(3):
+					widths[k + q] = 6.4
+				kinds[k + 3] = Kind.KICK
+				kinds[k + 4] = Kind.KICK
+				for q in range(3):
+					kinds[k + 5 + q] = Kind.GAP
+				for q in range(5):
+					kinds[k + 8 + q] = Kind.LAND
+					widths[k + 8 + q] = 7.4
+				widths[k + 3] = 6.4
+				widths[k + 4] = 6.4
+				k += 13 + 2
+		"vigas":
+			var bw := 3.5 - 0.08 * float(d)
+			var pw := 4.2 - 0.1 * float(d)
+			var use_plank := false
+			while k + 6 <= last:
+				if use_plank:
+					for q in range(4):
+						kinds[k + q] = Kind.PLANK
+						widths[k + q] = pw
+					kinds[k + 4] = Kind.PGAP
+					k += 5
+				else:
+					for q in range(6):
+						kinds[k + q] = Kind.BEAM
+						widths[k + q] = bw
+					k += 6
+				use_plank = not use_plank
+			if k > 0 and kinds[k - 1] == Kind.PGAP:
+				kinds[k - 1] = Kind.PLANK
+				widths[k - 1] = pw
+		"escalones":
+			# Escalones separados ~38 m: el mini-salto tiene 1.55 s de recarga
+			while k + 19 <= last:
+				for q in range(18):
+					widths[k + q] = 6.0
+				kinds[k + 18] = Kind.STEPGAP
+				hops.append(k + 19)
+				k += 19
+	# ¿Cuánto sube la rama sola (saltos, tablones, escalones)? El resto se reparte en pendiente.
+	# Los extremos (sobre las plataformas) quedan planos para empalmar sin escalón
+	var graded := 0
+	for q in range(ends, segs - ends):
+		if kinds[q] in [Kind.FLAT, Kind.BEAM, Kind.PLANK, Kind.LAND]:
+			graded += 1
+	var ys := _branch_profile(kinds, 0.0, 0.0, ends)
+	var g := ((y1 - y0) - ys[n - 1]) / (float(maxi(graded, 1)) * STEP)
+	if absf(g) > 0.2:
+		return {}
+	ys = _branch_profile(kinds, g, y0, ends)
+	var out := PackedVector3Array()
+	for q in range(n):
+		out.append(Vector3(pts[q].x, ys[q], pts[q].z))
+	kinds.append(kinds[segs - 1])
+	widths.append(5.8)
+	for q in range(ends + 1):
+		widths[q] = 5.5
+		widths[n - 1 - q] = 5.5
+	var hop_pts: Array[Vector3] = []
+	for h in hops:
+		if h < n:
+			hop_pts.append(out[h])
+	return {"samples": out, "kinds": kinds, "widths": widths, "hop_pts": hop_pts}
+
+
+static func _branch_profile(kinds: PackedInt32Array, g: float, y0: float, flat_ends: int = 0) -> PackedFloat32Array:
+	var n := kinds.size() + 1
+	var ys := PackedFloat32Array()
+	ys.resize(n)
+	ys[0] = y0
+	var kick_top := 0.0
+	for k in range(1, n):
+		var prev := kinds[k - 1]
+		var cur := kinds[k] if k < kinds.size() else prev
+		if prev == Kind.GAP:
+			ys[k] = (kick_top - LAND_DROP) if cur == Kind.LAND else ys[k - 1]
+		elif prev == Kind.PGAP:
+			ys[k] = ys[k - 1] - PLANK_DROP
+		elif prev == Kind.STEPGAP:
+			ys[k] = ys[k - 1] + STEP_RISE
+		elif prev == Kind.KICK:
+			ys[k] = ys[k - 1] + KICK_GRADE * STEP
+		elif k - 1 < flat_ends or k - 1 >= kinds.size() - flat_ends:
+			ys[k] = ys[k - 1]
+		else:
+			ys[k] = ys[k - 1] + g * STEP
+		if cur == Kind.GAP and prev == Kind.KICK:
+			kick_top = ys[k]
+	return ys
 
 
 static func _dir(heading_deg: float) -> Vector3:
@@ -297,7 +586,62 @@ static func build_pieces(route: Dictionary, theme_id: String) -> Array[TrackPiec
 		if is_cp:
 			cp_num += 1
 			p.set_meta("climb_cp", cp_num)
+			for br in route.get("branches", []):
+				if int(br["cp_from"]) == cp_num:
+					_attach_branch(p, br, theme_id)
 	return pieces
+
+
+static func _attach_branch(cp_piece: TrackPiece, br: Dictionary, theme_id: String) -> void:
+	# La rama es su propia pieza (sin waypoints), colgada de la plataforma donde nace.
+	var bs: PackedVector3Array = br["samples"]
+	var bk: PackedInt32Array = br["kinds"]
+	var bw: PackedFloat32Array = br["widths"]
+	var bp := TrackPiece.new()
+	bp.piece_id = "climb_branch"
+	bp.display_name = "Ruta alterna"
+	bp.placement_transform = RaceTrackBuilder.frame_at(bs, 0)
+	var n := bs.size()
+	var s := 0
+	var chunk := 0
+	while s < n - 1:
+		var e := mini(s + SEG_SAMPLES, n - 1)
+		_build_piece_mesh(bp, bs, bk, bw, s, e, theme_id, chunk)
+		s = e
+		chunk += 1
+	var inv := bp.placement_transform.affine_inverse()
+	var style: String = br["style"]
+	var col: Color = {"saltos": Color("#f59e0b"), "vigas": Color("#ef4444"), "escalones": Color("#a855f7")}.get(style, Color.WHITE)
+	var sign := Label3D.new()
+	sign.text = BRANCH_NAMES.get(style, "RUTA ALTERNA") + (" ➜" if float(br["side"]) > 0.0 else "")
+	if float(br["side"]) < 0.0:
+		sign.text = "⬅ " + sign.text
+	sign.font_size = 80
+	sign.pixel_size = 0.02
+	sign.modulate = col
+	sign.outline_size = 16
+	sign.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	sign.position = inv * (bs[0] + Vector3(0.0, 4.2, 0.0))
+	bp.add_child(sign)
+	for hp in br.get("hop_pts", []):
+		var hs := Label3D.new()
+		hs.text = "⬆ ¡SALTA! (Shift/F)"
+		hs.font_size = 64
+		hs.pixel_size = 0.02
+		hs.modulate = Color("#facc15")
+		hs.outline_size = 14
+		hs.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		hs.position = inv * ((hp as Vector3) + Vector3(0.0, 3.4, 0.0))
+		bp.add_child(hs)
+	bp.transform = cp_piece.placement_transform.affine_inverse() * bp.placement_transform
+	bp.set_meta("path", bs)
+	bp.set_meta("hops", br.get("hop_pts", []))
+	cp_piece.add_child(bp)
+	var pts: Array = cp_piece.get_meta("branch_pts", [])
+	for q in range(0, n, 2):
+		pts.append(bs[q])
+	cp_piece.set_meta("branch_pts", pts)
+	cp_piece.set_meta("branch_paths", (cp_piece.get_meta("branch_paths", []) as Array) + [bs])
 
 
 static func _mat(key: String) -> StandardMaterial3D:

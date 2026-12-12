@@ -19,6 +19,7 @@ var all_world_waypoints: Array[Vector3] = []
 var all_waypoint_lane_scales: PackedFloat32Array = PackedFloat32Array()
 # Bordes de escalones donde hay que usar el mini-salto (los bots también saltan ahí)
 var all_hop_points: Array[Vector3] = []
+var extra_clear_points: Array[Vector3] = [] # rutas alternas del parkour (el paisaje no debe taparlas)
 
 var _pieces_root: Node3D
 var _scenery_root: Node3D
@@ -796,9 +797,12 @@ func _rebuild_waypoints() -> void:
 	all_world_waypoints.clear()
 	all_waypoint_lane_scales.clear()
 	all_hop_points.clear()
+	extra_clear_points.clear()
 	for p in placed_pieces:
 		for hp in p.get_meta("hop_points", []):
 			all_hop_points.append(hp)
+		for bp in p.get_meta("branch_pts", []):
+			extra_clear_points.append(bp)
 		var scales: Array = p.get_meta("wp_lane_scale", [])
 		var wps := p.get_world_waypoints()
 		for wi in range(wps.size()):

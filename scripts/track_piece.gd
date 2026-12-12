@@ -993,7 +993,7 @@ func add_checkpoint_beacon(pos: Vector3, cp_index: int, piece_index: int = -1) -
 	add_child(ring)
 	register_mesh(ring)
 
-	var trig := add_trigger_area(pos + Vector3(0.0, 2.8, 0.0), Vector3(10.5, 6.5, 4.2), "checkpoint")
+	var trig := add_trigger_area(pos + Vector3(0.0, 2.8, 0.0), Vector3(19.5, 6.5, 4.2), "checkpoint")
 	trig.set_meta("cp_index", cp_index)
 	trig.set_meta("cp_piece", self)
 	trig.set_meta("cp_piece_idx", piece_index)
