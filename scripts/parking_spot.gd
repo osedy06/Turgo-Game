@@ -8,6 +8,16 @@ signal spot_claimed(spot: ParkingSpot, winner: CarController)
 @export var points_value: int = 100
 @export var hold_duration: float = 0.72
 @export var max_park_speed: float = 3.2
+@export var bay_w: float = 3.6
+@export var bay_l: float = 5.0
+
+# Modo "Mi puesto": el puesto es de un solo carro, solo cuenta cuando le toca (active)
+# y exige quedar bien metido y alineado (strict).
+var owner_car: CarController = null
+var active: bool = true
+var strict: bool = false
+var tint: Color = Color(0, 0, 0, 0)
+var sequence_idx: int = 0
 
 var claimed: bool = false
 var claimed_by: CarController = null
@@ -29,6 +39,8 @@ var _mat_contested: StandardMaterial3D
 var _mat_claimed: StandardMaterial3D
 var _mat_floor_free: StandardMaterial3D
 var _mat_floor_claimed: StandardMaterial3D
+var _mat_inactive: StandardMaterial3D
+var _mat_floor_inactive: StandardMaterial3D
 
 
 func _ready() -> void:
@@ -54,14 +66,14 @@ func has_car(car: CarController) -> bool:
 func _process(delta: float) -> void:
 	_time += delta
 
-	if is_instance_valid(_beacon) and not claimed:
+	if is_instance_valid(_beacon) and not claimed and active:
 		_beacon.visible = true
 		_beacon.position.y = 2.6 + sin(_time * 3.4) * 0.45
 		_beacon.rotation.y += delta * 1.8
 	elif is_instance_valid(_beacon):
 		_beacon.visible = false
 
-	if claimed:
+	if claimed or not active:
 		return
 
 	# Clean any fallen/invalid cars
@@ -85,7 +97,7 @@ func _process(delta: float) -> void:
 			park_progress = 0.0
 
 		var speed := Vector2(candidate.velocity.x, candidate.velocity.z).length()
-		if speed <= max_park_speed and candidate.is_on_floor():
+		if speed <= max_park_speed and candidate.is_on_floor() and (not strict or is_well_parked(candidate)):
 			is_too_fast = false
 			park_progress = minf(1.0, park_progress + delta / hold_duration)
 			_set_border_mat(_mat_locking)
@@ -108,8 +120,28 @@ func _process(delta: float) -> void:
 				_set_border_mat(_mat_free)
 
 
+func is_well_parked(car: CarController) -> bool:
+	# Centro del carro dentro de la bahía (con un pequeño margen) y alineado con ella
+	# (de frente o de reversa).
+	var local := global_transform.affine_inverse() * car.global_position
+	if absf(local.x) > bay_w * 0.5 - 0.45 or absf(local.z) > bay_l * 0.5 - 0.8:
+		return false
+	var car_fwd := -car.global_transform.basis.z
+	car_fwd.y = 0.0
+	var spot_fwd := -global_transform.basis.z
+	spot_fwd.y = 0.0
+	return absf(car_fwd.normalized().dot(spot_fwd.normalized())) > 0.77
+
+
+func set_active(v: bool) -> void:
+	active = v
+	_refresh_visual_state()
+
+
 func _on_body_entered(body: Node3D) -> void:
 	if claimed:
+		return
+	if owner_car != null and body != owner_car:
 		return
 	if body is CarController and not cars_inside.has(body):
 		cars_inside.append(body)
@@ -136,6 +168,10 @@ func _refresh_visual_state() -> void:
 		_set_border_mat(_mat_claimed)
 		if is_instance_valid(_floor_mesh):
 			_floor_mesh.material_override = _mat_floor_claimed
+	elif not active:
+		_set_border_mat(_mat_inactive)
+		if is_instance_valid(_floor_mesh):
+			_floor_mesh.material_override = _mat_floor_inactive
 	else:
 		_set_border_mat(_mat_free)
 		if is_instance_valid(_floor_mesh):
@@ -150,7 +186,13 @@ func _set_border_mat(mat: StandardMaterial3D) -> void:
 
 func _build_visuals_and_trigger() -> void:
 	var free_col := Color("#ffd166") if is_vip else Color("#2ec4b6")
+	if tint.a > 0.0:
+		free_col = tint
 	_mat_free = _make_mat(free_col, free_col, 1.4)
+	_mat_inactive = _make_mat(free_col.darkened(0.55), free_col, 0.12)
+	_mat_floor_inactive = StandardMaterial3D.new()
+	_mat_floor_inactive.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_mat_floor_inactive.albedo_color = Color(free_col.r, free_col.g, free_col.b, 0.08)
 	_mat_locking = _make_mat(Color("#00f5d4"), Color("#00f5d4"), 2.4)
 	_mat_contested = _make_mat(Color("#ef4444"), Color("#ef4444"), 2.4)
 	_mat_claimed = _make_mat(Color("#475569"), Color("#22c55e"), 0.4)
@@ -165,9 +207,6 @@ func _build_visuals_and_trigger() -> void:
 	_mat_floor_claimed = StandardMaterial3D.new()
 	_mat_floor_claimed.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_mat_floor_claimed.albedo_color = Color(0.15, 0.85, 0.4, 0.35)
-
-	var bay_w := 3.6
-	var bay_l := 5.0
 
 	_floor_mesh = MeshInstance3D.new()
 	var f_box := BoxMesh.new()

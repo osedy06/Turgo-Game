@@ -102,6 +102,11 @@ var ai_lane_scales: PackedFloat32Array = PackedFloat32Array() # por waypoint; va
 var ai_waypoint_idx: int = 0
 var ai_parking_arena: ParkingArena = null
 var ai_target_spot: ParkingSpot = null
+# Modo "Mi puesto": salir hacia adelante del puesto anterior, luego punto de entrada, luego el puesto
+var _ai_park_exit: Vector3 = Vector3.ZERO
+var _ai_park_has_exit: bool = false
+var _ai_park_approached: bool = false
+var _ai_park_wait: float = 0.0
 var ai_lane_offset: float = 0.0
 var ai_skill: float = 1.0
 var _ai_stuck_timer: float = 0.0
@@ -372,6 +377,9 @@ func reset_to_transform(t: Transform3D) -> void:
 	parkour_falls = 0
 	ai_waypoint_idx = 0
 	ai_target_spot = null
+	_ai_park_has_exit = false
+	_ai_park_approached = false
+	_ai_park_wait = 0.0
 	track_wp_idx = 0
 	track_progress = 0.0
 	race_position = 1
@@ -885,6 +893,38 @@ func _compute_bot_inputs(delta: float) -> Vector3:
 				lane_scale = minf(ai_lane_scales[ai_waypoint_idx], ai_lane_scales[look_idx] if look_idx < ai_lane_scales.size() else 1.0)
 			target_pos += seg_right * (ai_lane_offset * 0.75 * lane_scale)
 
+	elif ai_mode == "parking" and is_instance_valid(ai_parking_arena) and ai_parking_arena.own_spots:
+		var nxt := ai_parking_arena.get_next_spot_for(self)
+		if nxt != ai_target_spot:
+			if is_instance_valid(ai_target_spot):
+				# Acaba de estacionar: primero sale hacia adelante de ese puesto
+				_ai_park_exit = ai_target_spot.global_position - ai_target_spot.global_transform.basis.z * 6.5
+				_ai_park_has_exit = true
+				# Pausa "humana" entre maniobras: más larga cuanto menos hábil es el bot
+				_ai_park_wait = clampf((1.05 - ai_skill) * 45.0, 1.5, 11.0)
+			_ai_park_approached = false
+			ai_target_spot = nxt
+		if _ai_park_wait > 0.0:
+			_ai_park_wait -= delta
+		if nxt == null or _ai_park_wait > 0.0:
+			want_stop = true
+			target_pos = global_position
+		else:
+			var spot_pos := nxt.global_position
+			var approach := spot_pos + nxt.global_transform.basis.z * 7.0
+			if _ai_park_has_exit:
+				target_pos = _ai_park_exit
+				if Vector2(_ai_park_exit.x - global_position.x, _ai_park_exit.z - global_position.z).length() < 3.0:
+					_ai_park_has_exit = false
+			elif not _ai_park_approached:
+				target_pos = approach
+				if Vector2(approach.x - global_position.x, approach.z - global_position.z).length() < 2.6:
+					_ai_park_approached = true
+			else:
+				target_pos = spot_pos - nxt.global_transform.basis.z * 0.6
+				if nxt.is_well_parked(self):
+					want_stop = true
+
 	elif ai_mode == "parking":
 		if is_instance_valid(ai_parking_arena):
 			if not is_instance_valid(ai_target_spot) or ai_target_spot.claimed:
@@ -970,7 +1010,14 @@ func _compute_bot_inputs(delta: float) -> Vector3:
 
 	var throttle_val := 1.0
 	var drift_flag := 0.0
-	if ai_mode == "parking" and is_instance_valid(ai_target_spot):
+	if ai_mode == "parking" and is_instance_valid(ai_parking_arena) and ai_parking_arena.own_spots and is_instance_valid(ai_target_spot):
+		# Acercarse despacio: la velocidad deseada baja con la distancia al punto actual
+		var d_tgt := Vector2(target_pos.x - global_position.x, target_pos.z - global_position.z).length()
+		var want_v := 14.0 if (_ai_park_has_exit or not _ai_park_approached) else clampf(d_tgt * 0.9, 1.6, 6.0)
+		if not _ai_park_has_exit and not _ai_park_approached:
+			want_v = clampf(d_tgt * 1.2, 4.0, 14.0)
+		throttle_val = 1.0 if speed < want_v else (-0.6 if speed > want_v + 2.0 else 0.0)
+	elif ai_mode == "parking" and is_instance_valid(ai_target_spot):
 		var d_spot := Vector2(ai_target_spot.global_position.x - global_position.x, ai_target_spot.global_position.z - global_position.z).length()
 		if d_spot < 8.0:
 			throttle_val = 0.35 if speed > 7.5 else 0.7

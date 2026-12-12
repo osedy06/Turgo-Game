@@ -10,6 +10,25 @@ var _guide_arrow: Node3D
 var _guide_target_car: CarController = null
 var _built: bool = false
 
+# Modo "Mi puesto": cada carro tiene su propio carril con su propia serie de puestos.
+var own_spots: bool = false
+var spots_per_player: int = 3
+var _own_seq: Dictionary = {} # CarController -> Array[ParkingSpot]
+var _own_spawns: Array[Transform3D] = []
+
+const OWN_BAY_W := 2.7
+const OWN_BAY_L := 3.9
+const ARM_HALF_W := 12.0
+const ARM_START := 12.0
+const ARM_END := 64.0
+# Serie de puestos de cada carril (coordenadas locales del carril, -Z = hacia afuera):
+# 1) bahía entre dos carros, 2) bahía en diagonal, 3) garaje al fondo.
+const OWN_LAYOUT: Array[Dictionary] = [
+	{"name": "Bahía", "pos": Vector3(-5.0, 0.0, -25.0), "yaw": 0.0, "kind": "bay"},
+	{"name": "Diagonal", "pos": Vector3(3.0, 0.0, -39.0), "yaw": 30.0, "kind": "bay"},
+	{"name": "Garaje", "pos": Vector3(-5.0, 0.0, -56.0), "yaw": 0.0, "kind": "garage"},
+]
+
 
 func build_stage_1() -> void:
 	if _built:
@@ -283,6 +302,8 @@ func get_spawn_transform() -> Transform3D:
 
 
 func get_spawn_transforms() -> Array[Transform3D]:
+	if own_spots and not _own_spawns.is_empty():
+		return _own_spawns
 	return [
 		Transform3D(Basis.IDENTITY, Vector3(-2.4, 0.65, 2.5)),
 		Transform3D(Basis.IDENTITY, Vector3(2.4, 0.65, 2.5)),
@@ -295,6 +316,22 @@ func get_claimed_count() -> int:
 	var c := 0
 	for s in spots:
 		if is_instance_valid(s) and s.claimed:
+			c += 1
+	return c
+
+
+func get_next_spot_for(car: CarController) -> ParkingSpot:
+	# Modo "Mi puesto": el siguiente puesto (sin tomar) de la serie de este carro.
+	for sp in _own_seq.get(car, []):
+		if is_instance_valid(sp) and not sp.claimed:
+			return sp
+	return null
+
+
+func get_done_count(car: CarController) -> int:
+	var c := 0
+	for sp in _own_seq.get(car, []):
+		if is_instance_valid(sp) and sp.claimed:
 			c += 1
 	return c
 
@@ -322,12 +359,17 @@ func _process(_delta: float) -> void:
 	var nearest: ParkingSpot = null
 	var best_d := INF
 	var car_pos := _guide_target_car.global_position
-	for s in spots:
-		if is_instance_valid(s) and not s.claimed:
-			var d := car_pos.distance_squared_to(s.global_position)
-			if d < best_d:
-				best_d = d
-				nearest = s
+	if own_spots:
+		nearest = get_next_spot_for(_guide_target_car)
+		if nearest != null:
+			best_d = car_pos.distance_squared_to(nearest.global_position)
+	else:
+		for s in spots:
+			if is_instance_valid(s) and not s.claimed:
+				var d := car_pos.distance_squared_to(s.global_position)
+				if d < best_d:
+					best_d = d
+					nearest = s
 
 	if nearest == null or best_d < 20.0:
 		_guide_arrow.visible = false
@@ -353,7 +395,129 @@ func _add_spot(label_name: String, pos: Vector3, yaw_deg: float, vip: bool, pts:
 
 
 func _on_spot_claimed(spot: ParkingSpot, winner: CarController) -> void:
+	if own_spots:
+		var nxt := get_next_spot_for(winner)
+		if nxt != null:
+			nxt.set_active(true)
 	spot_claimed.emit(spot, winner, get_claimed_count(), spots.size())
+
+
+func build_own_spots(cars: Array[CarController]) -> void:
+	# Estacionamiento en cruz: un carril por carro (girado 90° cada uno), con su propia
+	# serie de puestos que solo ese carro puede tomar. Nadie le quita el puesto a nadie:
+	# gana el que termine su serie primero.
+	own_spots = true
+	_built = true
+	_own_seq.clear()
+	_own_spawns.clear()
+	var builder := TrackPiece.new()
+	builder.name = "OwnLotGeometry"
+	add_child(builder)
+	var t := TrackPiece.ROAD_THICKNESS
+	var asphalt := RaceTrackBuilder.road_material()
+	var wall_mat := TrackPiece.mat_curb_white()
+	var line_mat := VisualProps.make_emissive_mat(Color("#f8fafc"), 0.35, 0.6)
+
+	# Plaza central
+	var plaza := ARM_START + 1.0
+	builder.add_box(Vector3(0.0, -t * 0.5, 0.0), Vector3(plaza * 2.0, t, plaza * 2.0), asphalt)
+	for c in [Vector3(1, 0, 1), Vector3(-1, 0, 1), Vector3(1, 0, -1), Vector3(-1, 0, -1)]:
+		VisualProps.add_traffic_cone(self, c * (plaza - 0.6))
+	VisualProps.spawn_glb(self, "inflatable_arch", Vector3.ZERO, Vector3.ZERO, Vector3(0.7, 0.7, 0.7))
+
+	for i in range(cars.size()):
+		var car := cars[i]
+		var yaw := deg_to_rad(90.0 * float(i))
+		var arm := Transform3D(Basis(Vector3.UP, yaw), Vector3.ZERO)
+		var owner_col: Color = car.car_color if is_instance_valid(car) else Color("#2ec4b6")
+		var arm_len := ARM_END - ARM_START
+		var mid_z := -(ARM_START + arm_len * 0.5)
+		# Piso y muros bajos del carril
+		_arm_box(builder, arm, Vector3(0.0, -t * 0.5, mid_z), Vector3(ARM_HALF_W * 2.0, t, arm_len), asphalt, true)
+		_arm_box(builder, arm, Vector3(-ARM_HALF_W - 0.3, 0.45, mid_z), Vector3(0.6, 0.9, arm_len), wall_mat, true)
+		_arm_box(builder, arm, Vector3(ARM_HALF_W + 0.3, 0.45, mid_z), Vector3(0.6, 0.9, arm_len), wall_mat, true)
+		_arm_box(builder, arm, Vector3(0.0, 0.45, -ARM_END - 0.3), Vector3(ARM_HALF_W * 2.0 + 1.2, 0.9, 0.6), wall_mat, true)
+		# Franja de color del dueño en la entrada del carril + nombre
+		var band := VisualProps.make_emissive_mat(owner_col, 1.2, 0.4)
+		_arm_box(builder, arm, Vector3(0.0, 0.02, -ARM_START - 0.8), Vector3(ARM_HALF_W * 2.0, 0.04, 0.8), band, false)
+		_arm_box(builder, arm, Vector3(-ARM_HALF_W - 0.3, 0.92, mid_z), Vector3(0.62, 0.06, arm_len), band, false)
+		_arm_box(builder, arm, Vector3(ARM_HALF_W + 0.3, 0.92, mid_z), Vector3(0.62, 0.06, arm_len), band, false)
+		var lbl := Label3D.new()
+		lbl.text = "CARRIL DE %s" % (car.player_name.to_upper() if is_instance_valid(car) else "JUGADOR")
+		lbl.font_size = 96
+		lbl.pixel_size = 0.02
+		lbl.modulate = owner_col.lightened(0.25)
+		lbl.outline_size = 18
+		lbl.billboard = BaseMaterial3D.BILLBOARD_DISABLED
+		lbl.transform = arm * Transform3D(Basis.IDENTITY, Vector3(0.0, 3.4, -ARM_END + 0.2))
+		add_child(lbl)
+		# Postes de luz a los lados
+		for z in [-24.0, -44.0]:
+			VisualProps.add_light_post(self, arm * Vector3(-ARM_HALF_W + 0.4, 0.0, z), rad_to_deg(yaw), owner_col)
+			VisualProps.add_light_post(self, arm * Vector3(ARM_HALF_W - 0.4, 0.0, z), rad_to_deg(yaw) + 180.0, owner_col)
+
+		# Salida: dentro de la plaza, mirando hacia su carril
+		_own_spawns.append(arm * Transform3D(Basis.IDENTITY, Vector3(0.0, 0.65, -ARM_START + 3.0)))
+
+		var seq: Array[ParkingSpot] = []
+		for k in range(OWN_LAYOUT.size()):
+			var def: Dictionary = OWN_LAYOUT[k]
+			var sxf := arm * Transform3D(Basis(Vector3.UP, deg_to_rad(float(def["yaw"]))), def["pos"])
+			var sp := ParkingSpot.new()
+			sp.spot_name = "%s %d/%d" % [def["name"], k + 1, OWN_LAYOUT.size()]
+			sp.points_value = 0
+			sp.bay_w = OWN_BAY_W
+			sp.bay_l = OWN_BAY_L
+			sp.owner_car = car
+			sp.strict = true
+			sp.tint = owner_col
+			sp.sequence_idx = k
+			sp.active = (k == 0)
+			sp.transform = sxf
+			sp.spot_claimed.connect(_on_spot_claimed)
+			add_child(sp)
+			spots.append(sp)
+			seq.append(sp)
+			# Líneas pintadas de la bahía y de las bahías vecinas
+			for off in [-1.0, 0.0, 1.0, 2.0]:
+				var lx: float = (float(off) - 0.5) * (OWN_BAY_W + 0.3)
+				_box_at(builder, sxf * Transform3D(Basis.IDENTITY, Vector3(lx, 0.012, 0.0)), Vector3(0.12, 0.02, OWN_BAY_L), line_mat, false)
+			if str(def["kind"]) == "garage":
+				var gw := OWN_BAY_W * 0.5 + 0.55
+				_box_at(builder, sxf * Transform3D(Basis.IDENTITY, Vector3(-gw, 1.0, -0.4)), Vector3(0.4, 2.0, OWN_BAY_L + 0.8), wall_mat, true)
+				_box_at(builder, sxf * Transform3D(Basis.IDENTITY, Vector3(gw, 1.0, -0.4)), Vector3(0.4, 2.0, OWN_BAY_L + 0.8), wall_mat, true)
+				_box_at(builder, sxf * Transform3D(Basis.IDENTITY, Vector3(0.0, 1.0, -OWN_BAY_L * 0.5 - 0.8)), Vector3(gw * 2.0 + 0.4, 2.0, 0.4), wall_mat, true)
+				_box_at(builder, sxf * Transform3D(Basis.IDENTITY, Vector3(0.0, 2.15, OWN_BAY_L * 0.5)), Vector3(gw * 2.0 + 0.4, 0.3, 0.4), band, false)
+			else:
+				# Carros estacionados a ambos lados
+				for side in [-1.0, 1.0]:
+					_add_parked_car(builder, sxf * Transform3D(Basis.IDENTITY, Vector3(side * (OWN_BAY_W + 0.3), 0.0, 0.0)), i * 7 + k * 2 + int(side > 0.0))
+		_own_seq[car] = seq
+	_build_guide_arrow()
+
+
+func _arm_box(builder: TrackPiece, arm: Transform3D, pos: Vector3, size: Vector3, mat: Material, collide: bool) -> void:
+	_box_at(builder, arm * Transform3D(Basis.IDENTITY, pos), size, mat, collide)
+
+
+func _box_at(builder: TrackPiece, xf: Transform3D, size: Vector3, mat: Material, collide: bool) -> void:
+	# add_box crea la malla (y su colisión) en el origen: luego se coloca con la transformación completa.
+	var mi := builder.add_box(Vector3.ZERO, size, mat, Vector3.ZERO, collide)
+	mi.transform = xf
+	if collide:
+		(builder._all_colliders.back() as Node3D).transform = xf
+
+
+func _add_parked_car(builder: TrackPiece, xf: Transform3D, variant: int) -> void:
+	var palette := [Color("#94a3b8"), Color("#1e3a8a"), Color("#b91c1c"), Color("#f8fafc"), Color("#065f46"), Color("#a16207"), Color("#334155")]
+	var body_mat := TrackPiece._make_mat(palette[variant % palette.size()], 0.35, 0.35)
+	var glass := TrackPiece._make_mat(Color("#0f172a"), 0.15, 0.6)
+	_box_at(builder, xf * Transform3D(Basis.IDENTITY, Vector3(0.0, 0.5, 0.0)), Vector3(1.6, 0.6, 2.7), body_mat, true)
+	_box_at(builder, xf * Transform3D(Basis.IDENTITY, Vector3(0.0, 1.02, 0.15)), Vector3(1.4, 0.46, 1.4), glass, false)
+	var tire := TrackPiece._make_mat(Color("#111827"), 0.9, 0.0)
+	for wx in [-0.78, 0.78]:
+		for wz in [-0.85, 0.85]:
+			_box_at(builder, xf * Transform3D(Basis.IDENTITY, Vector3(wx, 0.3, wz)), Vector3(0.22, 0.6, 0.6), tire, false)
 
 
 func _build_guide_arrow() -> void:
