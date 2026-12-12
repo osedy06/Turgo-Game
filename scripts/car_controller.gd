@@ -1039,8 +1039,41 @@ func _compute_bot_inputs(delta: float) -> Vector3:
 	elif dot_fwd < 0.45 and speed > 13.0:
 		throttle_val = 0.55
 		drift_flag = 1.0
+	if ai_mode == "race":
+		# Frenar antes de las curvas cerradas (horquillas, esquinas de la torre)
+		var lim := _ai_corner_speed_limit()
+		if speed > lim + 1.0:
+			throttle_val = -0.7
+		elif speed > lim - 0.5:
+			throttle_val = minf(throttle_val, 0.15)
 
 	return Vector3(throttle_val, steer_val, drift_flag)
+
+
+func _ai_corner_speed_limit() -> float:
+	# Velocidad máxima según lo cerradas que vienen las curvas en los próximos ~40 m.
+	var lim := 99.0
+	var n := ai_waypoints.size()
+	var dist := 0.0
+	var prev := global_position
+	var grip := 10.5 + 3.0 * ai_skill
+	for j in range(ai_waypoint_idx, mini(ai_waypoint_idx + 10, n - 2)):
+		var a := ai_waypoints[j]
+		var b := ai_waypoints[j + 1]
+		var c := ai_waypoints[j + 2]
+		dist += Vector2(a.x - prev.x, a.z - prev.z).length()
+		prev = a
+		var d1 := Vector2(b.x - a.x, b.z - a.z)
+		var d2 := Vector2(c.x - b.x, c.z - b.z)
+		if d1.length() < 0.5 or d2.length() < 0.5:
+			continue
+		var ang := absf(d1.angle_to(d2))
+		if ang < 0.02:
+			continue
+		var r := ((d1.length() + d2.length()) * 0.5) / ang
+		var v_c := sqrt(grip * r)
+		lim = minf(lim, sqrt(v_c * v_c + 2.0 * 16.0 * dist))
+	return lim
 
 
 func _ai_try_hops(speed: float) -> void:

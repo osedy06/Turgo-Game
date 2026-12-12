@@ -458,7 +458,8 @@ func generate_driving_track(layout: String, length_val: int, seed_val: int, seas
 	placed_pieces.append(start_piece)
 
 	var samples := RaceTrackBuilder.generate_centerline(layout, length_val, rng)
-	RaceTrackBuilder.apply_elevation(samples, rng, 3.2 if length_val >= 24 else 2.2)
+	if RaceTrackBuilder.custom_widths.size() != samples.size():
+		RaceTrackBuilder.apply_elevation(samples, rng, 3.2 if length_val >= 24 else 2.2)
 	# Sin zonas de escape: la pista es solo la pista y salirse = caerse
 	for seg in RaceTrackBuilder.build_segments(samples, is_lap_circuit, null):
 		_pieces_root.add_child(seg)

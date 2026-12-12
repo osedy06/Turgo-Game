@@ -36,6 +36,7 @@ static func road_material() -> StandardMaterial3D:
 static func generate_centerline(layout: String, length_val: int, rng: RandomNumberGenerator) -> PackedVector3Array:
 	# Devuelve los puntos de control (en coordenadas de mundo) de la línea central,
 	# empezando en la salida de la pieza "start" (0, 0, -14) mirando hacia -Z.
+	custom_widths = PackedFloat32Array()
 	if layout == "circuit":
 		for attempt in range(10):
 			var jitter := lerpf(0.62, 0.16, float(attempt) / 9.0)
@@ -44,6 +45,10 @@ static func generate_centerline(layout: String, length_val: int, rng: RandomNumb
 			if min_turn_radius(samples) >= MIN_TURN_RADIUS:
 				return samples
 		return sample_catmull(_circuit_control_points(length_val, rng, 0.0), false)
+	custom_widths = PackedFloat32Array()
+	var tech := _technical_sprint(length_val, rng)
+	if not tech.is_empty():
+		return tech
 	for attempt in range(10):
 		var max_turn := lerpf(80.0, 34.0, float(attempt) / 9.0)
 		var pts := _sprint_control_points(length_val, rng, max_turn)
@@ -114,6 +119,155 @@ static func _sprint_control_points(length_val: int, rng: RandomNumberGenerator, 
 	pts.append(last + fdir * 22.0)
 	pts.append(last + fdir * 30.0)
 	return pts
+
+
+# ---------------------------------------------------------------------------
+# Tramo A → B técnico: horquillas, chicanas, curvas de 90°, curvones, tramos angostos y
+# lomas. Se arma muestra por muestra y se descarta cualquier pieza que se cruce con lo
+# anterior (salvo que pase muy por encima/debajo).
+const TECH_W := 8.0
+const TECH_NARROW_W := 6.2
+
+
+static func _technical_sprint(length_val: int, rng: RandomNumberGenerator) -> PackedVector3Array:
+	var target: float = SPRINT_LENGTH.get(length_val, 650.0) * 1.15
+	for _attempt in range(30):
+		var w := {"pts": PackedVector3Array([Vector3(0, 0, -START_LEN)]), "wid": PackedFloat32Array([ENTRY_WIDTH]), "grade": PackedFloat32Array([0.0]), "h": 0.0}
+		_t_straight(w, 10, ENTRY_WIDTH, 0.0)
+		var fails := 0
+		var last_feat := ""
+		while (w["pts"] as PackedVector3Array).size() * SAMPLE_STEP < target and fails < 40:
+			var feats := ["hairpin", "chicane", "ninety", "sweeper", "narrow", "hill", "ninety", "chicane", "hairpin"]
+			var feat: String = feats[rng.randi_range(0, feats.size() - 1)]
+			if feat == last_feat and feat != "ninety":
+				continue
+			var trial := w.duplicate(true)
+			var side := 1.0 if rng.randf() < 0.5 else -1.0
+			# Evitar alejarse demasiado del rumbo general (que la pista avance)
+			var h: float = trial["h"]
+			if h > 60.0:
+				side = -1.0
+			elif h < -60.0:
+				side = 1.0
+			match feat:
+				"hairpin":
+					_t_straight(trial, rng.randi_range(6, 10), TECH_W, rng.randf_range(-0.05, 0.08))
+					_t_arc(trial, rng.randf_range(11.0, 13.5), 180.0, side, TECH_W + 1.0, 0.0)
+					_t_straight(trial, rng.randi_range(5, 9), TECH_W, rng.randf_range(-0.06, 0.08))
+				"chicane":
+					_t_straight(trial, rng.randi_range(5, 9), TECH_W, 0.0)
+					var ang := rng.randf_range(45.0, 70.0)
+					_t_arc(trial, rng.randf_range(13.0, 16.0), ang, side, TECH_W, 0.03)
+					_t_arc(trial, rng.randf_range(13.0, 16.0), ang, -side, TECH_W, 0.03)
+				"ninety":
+					_t_straight(trial, rng.randi_range(8, 14), TECH_W, rng.randf_range(-0.06, 0.06))
+					_t_arc(trial, rng.randf_range(12.0, 16.0), 90.0, side, TECH_W + 0.6, 0.0)
+				"sweeper":
+					_t_arc(trial, rng.randf_range(26.0, 40.0), rng.randf_range(70.0, 120.0), side, TECH_W, rng.randf_range(-0.07, 0.07))
+				"narrow":
+					_t_straight(trial, 3, TECH_W, 0.0)
+					_t_straight(trial, rng.randi_range(12, 20), TECH_NARROW_W, rng.randf_range(-0.04, 0.04))
+					_t_arc(trial, rng.randf_range(20.0, 28.0), rng.randf_range(30.0, 55.0), side, TECH_NARROW_W, 0.0)
+					_t_straight(trial, 3, TECH_W, 0.0)
+				"hill":
+					_t_straight(trial, rng.randi_range(8, 12), TECH_W, rng.randf_range(0.09, 0.13))
+					_t_straight(trial, rng.randi_range(3, 5), TECH_W, 0.0)
+					_t_straight(trial, rng.randi_range(8, 12), TECH_W, -rng.randf_range(0.09, 0.14))
+			if _t_clear(trial, (w["pts"] as PackedVector3Array).size()) and absf(float(trial["h"])) < 100.0:
+				w = trial
+				last_feat = feat
+				fails = 0
+			else:
+				fails += 1
+		if (w["pts"] as PackedVector3Array).size() * SAMPLE_STEP < target * 0.8:
+			continue
+		var fin := w.duplicate(true)
+		_t_straight(fin, 14, TECH_W, 0.0)
+		if not _t_clear(fin, (w["pts"] as PackedVector3Array).size()):
+			continue
+		w = fin
+		var pts: PackedVector3Array = w["pts"]
+		var grades: PackedFloat32Array = w["grade"]
+		var n := pts.size()
+		# Alturas: integrar pendientes y suavizarlas (sin quiebres bruscos)
+		var sm := grades.duplicate()
+		for _pass in range(3):
+			var tmp := sm.duplicate()
+			for i in range(1, n - 1):
+				tmp[i] = (sm[i - 1] + sm[i] + sm[i + 1]) / 3.0
+			sm = tmp
+		var y := 0.0
+		for i in range(n):
+			if i > 0:
+				y += sm[i] * SAMPLE_STEP
+			pts[i].y = y
+		# Salida plana
+		for i in range(mini(10, n)):
+			pts[i].y = 0.0 if i < 6 else pts[i].y * float(i - 5) / 5.0
+		for j in range(mini(8, n)):
+			pts[n - 1 - j].y += 0.02 * (1.0 - float(j) / 8.0)
+		# Anchos suavizados; los extremos empalman con las piezas de salida/meta
+		var wid: PackedFloat32Array = w["wid"]
+		var ws := wid.duplicate()
+		for _pass in range(2):
+			var tmp2 := ws.duplicate()
+			for i in range(1, n - 1):
+				tmp2[i] = (ws[i - 1] + ws[i] + ws[i + 1]) / 3.0
+			ws = tmp2
+		for i in range(mini(SAMPLES_PER_SEGMENT, n)):
+			var t := float(i) / float(SAMPLES_PER_SEGMENT)
+			ws[i] = lerpf(ENTRY_WIDTH, ws[i], t)
+			ws[n - 1 - i] = lerpf(ENTRY_WIDTH, ws[n - 1 - i], t)
+		custom_widths = ws
+		return pts
+	return PackedVector3Array()
+
+
+static func _t_dir(h: float) -> Vector3:
+	return Vector3(sin(deg_to_rad(h)), 0.0, -cos(deg_to_rad(h)))
+
+
+static func _t_push(w: Dictionary, p: Vector3, width: float, grade: float) -> void:
+	var pts: PackedVector3Array = w["pts"]
+	pts.append(p)
+	w["pts"] = pts
+	var wid: PackedFloat32Array = w["wid"]
+	wid.append(width)
+	w["wid"] = wid
+	var gr: PackedFloat32Array = w["grade"]
+	gr.append(grade)
+	w["grade"] = gr
+
+
+static func _t_straight(w: Dictionary, count: int, width: float, grade: float) -> void:
+	for _k in range(count):
+		var pts: PackedVector3Array = w["pts"]
+		_t_push(w, pts[pts.size() - 1] + _t_dir(w["h"]) * SAMPLE_STEP, width, grade)
+
+
+static func _t_arc(w: Dictionary, radius: float, angle_deg: float, side: float, width: float, grade: float) -> void:
+	var steps := maxi(2, int(round(deg_to_rad(angle_deg) * radius / SAMPLE_STEP)))
+	var dh := angle_deg / float(steps) * side
+	for _k in range(steps):
+		var pts: PackedVector3Array = w["pts"]
+		w["h"] = float(w["h"]) + dh * 0.5
+		var p := pts[pts.size() - 1] + _t_dir(w["h"]) * SAMPLE_STEP
+		w["h"] = float(w["h"]) + dh * 0.5
+		_t_push(w, p, width, grade)
+
+
+static func _t_clear(w: Dictionary, from: int) -> bool:
+	# Las muestras nuevas no pueden pisar la pista anterior (ni la pieza de salida).
+	var pts: PackedVector3Array = w["pts"]
+	for i in range(from, pts.size()):
+		var p := pts[i]
+		if p.z > -START_LEN + 6.0 and absf(p.x) < 12.0:
+			return false
+		for j in range(0, maxi(0, i - 14)):
+			var q := pts[j]
+			if Vector2(p.x - q.x, p.z - q.z).length() < 15.0:
+				return false
+	return true
 
 
 static func sample_catmull(ctrl: PackedVector3Array, _closed: bool) -> PackedVector3Array:
@@ -205,7 +359,21 @@ static func frame_at(samples: PackedVector3Array, i: int) -> Transform3D:
 	return Transform3D(Basis(right, Vector3.UP, -fwd), samples[i])
 
 
+static var _stud_m: StandardMaterial3D = null
+
+
+static func _stud_mat() -> StandardMaterial3D:
+	if _stud_m == null:
+		_stud_m = VisualProps.make_emissive_mat(Color("#fbbf24"), 2.6, 0.3)
+	return _stud_m
+
+
+static var custom_widths := PackedFloat32Array() # ancho por muestra (tramo A → B); vacío = ancho fijo
+
+
 static func width_at(i: int, n: int, _closed_loop: bool) -> float:
+	if custom_widths.size() == n:
+		return custom_widths[i]
 	# Transición suave entre el ancho de las piezas de salida/meta (9.2 m) y el de carrera.
 	var ramp := float(SAMPLES_PER_SEGMENT)
 	var from_start := clampf(float(i) / ramp, 0.0, 1.0)
@@ -239,91 +407,43 @@ static func build_segments(samples: PackedVector3Array, closed_loop: bool, runof
 		s = e
 		seg_idx += 1
 	if runoff_mat == null:
-		_add_corner_signs(pieces, samples, radii, closed_loop)
+		_add_gates(pieces, samples)
 	return pieces
 
 
-static func _add_corner_signs(pieces: Array[TrackPiece], samples: PackedVector3Array, radii: PackedFloat32Array, closed_loop: bool) -> void:
-	# Curvas cerradas: chevrones flotando por fuera de la curva y carteles de frenada antes.
+static func _add_gates(pieces: Array[TrackPiece], samples: PackedVector3Array) -> void:
+	# Arcos de neón sobre la pista cada ~120 m (sin colisión): dan ritmo y sensación de velocidad.
 	var n := samples.size()
-	var i := 6
-	while i < n - 6:
-		if absf(radii[i]) >= 30.0:
-			i += 1
-			continue
-		var j := i
-		var apex := i
-		while j < n - 1 and absf(radii[j]) < 30.0:
-			if absf(radii[j]) < absf(radii[apex]):
-				apex = j
-			j += 1
-		var right_turn := radii[apex] > 0.0
-		for off in [-5, -1, 3]:
-			var k := clampi(apex + off, 1, n - 2)
-			_corner_board(pieces, samples, k, right_turn, closed_loop)
-		# Cartel de frenada ~30 m antes de la curva, en el lado de afuera
-		var b := i - 15
-		if b > 4:
-			_brake_board(pieces, samples, b, right_turn, closed_loop)
-		i = j + 8
-
-
-static func _piece_for_sample(pieces: Array[TrackPiece], k: int) -> TrackPiece:
-	return pieces[clampi(k / SAMPLES_PER_SEGMENT, 0, pieces.size() - 1)]
-
-
-static func _corner_board(pieces: Array[TrackPiece], samples: PackedVector3Array, k: int, right_turn: bool, closed_loop: bool) -> void:
-	var p := _piece_for_sample(pieces, k)
-	var f := frame_at(samples, k)
-	var side := -1.0 if right_turn else 1.0 # por fuera de la curva
-	var hw := width_at(k, samples.size(), closed_loop) * 0.5
-	var pos := f.origin + f.basis.x * side * (hw + 1.4) + Vector3(0.0, 0.9, 0.0)
-	# El cartel mira hacia el carro que llega (hacia atrás de la pista)
-	var face := Transform3D(Basis.looking_at(f.basis.z, Vector3.UP), pos)
-	var board := MeshInstance3D.new()
-	var bm := BoxMesh.new()
-	bm.size = Vector3(2.6, 1.3, 0.14)
-	board.mesh = bm
-	board.material_override = TrackPiece.mat_curb_red()
-	board.transform = p.placement_transform.affine_inverse() * face
-	board.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	p.add_child(board)
-	p._all_meshes.append(board)
-	var arrows := Label3D.new()
-	arrows.text = "❯❯❯" if right_turn else "❮❮❮"
-	arrows.font_size = 96
-	arrows.pixel_size = 0.012
-	arrows.modulate = Color.WHITE
-	arrows.outline_size = 0
-	arrows.double_sided = false
-	arrows.transform = p.placement_transform.affine_inverse() * face * Transform3D(Basis(Vector3.UP, PI), Vector3(0.0, 0.0, -0.08))
-	p.add_child(arrows)
-	var leg := MeshInstance3D.new()
-	var lm := BoxMesh.new()
-	lm.size = Vector3(0.18, 2.2, 0.18)
-	leg.mesh = lm
-	leg.material_override = TrackPiece.mat_curb_white()
-	leg.transform = p.placement_transform.affine_inverse() * Transform3D(face.basis, pos + Vector3(0.0, -1.5, 0.0))
-	p.add_child(leg)
-	p._all_meshes.append(leg)
-
-
-static func _brake_board(pieces: Array[TrackPiece], samples: PackedVector3Array, k: int, right_turn: bool, closed_loop: bool) -> void:
-	var p := _piece_for_sample(pieces, k)
-	var f := frame_at(samples, k)
-	var side := -1.0 if right_turn else 1.0
-	var hw := width_at(k, samples.size(), closed_loop) * 0.5
-	var pos := f.origin + f.basis.x * side * (hw + 1.2) + Vector3(0.0, 1.4, 0.0)
-	var lbl := Label3D.new()
-	lbl.text = "⚠ FRENA\n" + ("CURVA ➜" if right_turn else "⬅ CURVA")
-	lbl.font_size = 64
-	lbl.pixel_size = 0.011
-	lbl.modulate = Color("#facc15")
-	lbl.outline_size = 14
-	lbl.outline_modulate = Color("#111827")
-	lbl.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
-	lbl.position = p.placement_transform.affine_inverse() * pos
-	p.add_child(lbl)
+	var k := 30
+	var idx := 0
+	while k < n - 20:
+		var p := pieces[clampi(k / SAMPLES_PER_SEGMENT, 0, pieces.size() - 1)]
+		var f := frame_at(samples, k)
+		var hw := width_at(k, n, false) * 0.5 + 0.5
+		var inv := p.placement_transform.affine_inverse()
+		var col := Color("#22d3ee") if idx % 2 == 0 else Color("#f43f5e")
+		var mat := VisualProps.make_emissive_mat(col, 2.2, 0.3)
+		for sx in [-hw, hw]:
+			var post := MeshInstance3D.new()
+			var pm := BoxMesh.new()
+			pm.size = Vector3(0.35, 9.0, 0.35)
+			post.mesh = pm
+			post.material_override = TrackPiece.mat_curb_white()
+			post.transform = inv * Transform3D(f.basis, f.origin + f.basis.x * sx + Vector3(0.0, 1.5, 0.0))
+			post.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			p.add_child(post)
+			p._all_meshes.append(post)
+		var bar := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(hw * 2.0 + 0.35, 0.35, 0.35)
+		bar.mesh = bm
+		bar.material_override = mat
+		bar.transform = inv * Transform3D(f.basis, f.origin + Vector3(0.0, 6.0, 0.0))
+		bar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		p.add_child(bar)
+		p._all_meshes.append(bar)
+		k += 60
+		idx += 1
 
 
 static func _build_segment_mesh(p: TrackPiece, samples: PackedVector3Array, radii: PackedFloat32Array, s: int, e: int, n: int, closed_loop: bool, runoff_mat: Material, seg_idx: int) -> void:
@@ -468,6 +588,28 @@ static func _build_segment_mesh(p: TrackPiece, samples: PackedVector3Array, radi
 			smi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			p.add_child(smi)
 			p._all_meshes.append(smi)
+		# Ojos de gato en los bordes cada 6 m (sin colisión): marcan la orilla de noche y a velocidad
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		var stud := BoxMesh.new()
+		stud.size = Vector3(0.28, 0.1, 0.5)
+		mm.mesh = stud
+		var studs: Array[Transform3D] = []
+		for i in range(s, e):
+			if i % 3 != 0:
+				continue
+			var fs := frame_at(samples, i)
+			var hws := width_at(i, n, closed_loop) * 0.5 - 0.12
+			for sx in [-hws, hws]:
+				studs.append(inv * Transform3D(fs.basis, fs.origin + fs.basis.x * sx + Vector3(0.0, 0.04, 0.0)))
+		mm.instance_count = studs.size()
+		for q in range(studs.size()):
+			mm.set_instance_transform(q, studs[q])
+		var mmi := MultiMeshInstance3D.new()
+		mmi.multimesh = mm
+		mmi.material_override = _stud_mat()
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		p.add_child(mmi)
 		# Pilar de soporte que se pierde hacia abajo (sin colisión)
 		if seg_idx % 2 == 0:
 			var mid_p := (s + e) / 2
