@@ -131,12 +131,12 @@ func _on_spot_claimed(spot: ParkingSpot, winner: CarController) -> void:
 	spot_claimed.emit(spot, winner, get_claimed_count(), spots.size())
 
 
-func build_challenge_lot(cars: Array[CarController], count: int) -> void:
+func build_challenge_lot(cars: Array[CarController], count: int, seed_val: int = 0) -> void:
 	# Parqueo de retos (ver ParkingChallengeBuilder): todos deben estacionar en todos los puestos.
 	own_spots = true
 	_built = true
 	spots_per_player = count
-	ParkingChallengeBuilder.build(self, cars, count)
+	ParkingChallengeBuilder.build(self, cars, count, seed_val)
 	# Orden de visita de cada bot: empiezan en sitios distintos para no amontonarse
 	_bot_order.clear()
 	for i in range(cars.size()):

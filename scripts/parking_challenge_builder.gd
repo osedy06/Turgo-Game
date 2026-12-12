@@ -18,11 +18,14 @@ const RETURN_HALF_W := 3.5
 const BAY_W := 3.0
 const BAY_L := 4.2
 const KICK_GRADE := 0.344 # 19°: el carro sale disparado al final
-const ALL_SITES: Array[String] = ["techo", "isla", "puente", "escalon", "laberinto", "tunel", "slalom", "bajo_puente", "garaje", "contenedores"]
+const ALL_SITES: Array[String] = ["techo", "isla", "puente", "escalon", "laberinto", "tunel", "slalom", "bajo_puente", "garaje", "contenedores", "doble_salto", "zigzag"]
+# Sitios "de altura/salto" y sitios "a ras": se mezclan para que cada partida tenga de los dos
+const AIR_SITES: Array[String] = ["techo", "isla", "puente", "escalon", "garaje", "contenedores", "doble_salto", "zigzag"]
+const GROUND_SITES: Array[String] = ["laberinto", "tunel", "slalom", "bajo_puente"]
 const SITE_NAMES := {
 	"techo": "Techo", "isla": "Isla (salto)", "puente": "Puente angosto", "escalon": "Escalón",
 	"laberinto": "Laberinto", "tunel": "Túnel", "slalom": "Slalom", "bajo_puente": "Bajo el puente",
-	"garaje": "Garaje alto", "contenedores": "Contenedores",
+	"garaje": "Garaje alto", "contenedores": "Contenedores", "doble_salto": "Doble salto", "zigzag": "Tablones en zigzag",
 }
 
 static var _mats: Dictionary = {}
@@ -31,17 +34,33 @@ static var _mats: Dictionary = {}
 static var ring_radius := 45.0
 
 
-static func build(arena: ParkingArena, cars: Array[CarController], count: int) -> void:
+static var last_seed := 0
+static var next_seed := 0 # para pruebas: fuerza la semilla de la próxima pista
+
+
+static func build(arena: ParkingArena, cars: Array[CarController], count: int, seed_val: int = 0) -> void:
 	var builder := TrackPiece.new()
 	builder.name = "ChallengeLot"
 	arena.add_child(builder)
-	var n := clampi(count, 1, ALL_SITES.size())
-	# Con pocos puestos se eligen sitios variados
+	var rng := RandomNumberGenerator.new()
+	if seed_val == 0 and next_seed != 0:
+		seed_val = next_seed
+		next_seed = 0
+	if seed_val == 0:
+		rng.randomize()
+		seed_val = rng.randi_range(1, 999999)
+	rng.seed = seed_val
+	last_seed = seed_val
+	var n := clampi(count, 1, 10)
+	# Sitios al azar en cada partida: ~2/3 de altura o salto y el resto a ras, en orden aleatorio
+	var air := AIR_SITES.duplicate()
+	var ground := GROUND_SITES.duplicate()
+	_shuffle(air, rng)
+	_shuffle(ground, rng)
+	var n_ground := clampi(int(round(float(n) / 3.0)), 1, ground.size())
 	var picks: Array[String] = []
-	if n <= 5:
-		picks.assign(["techo", "isla", "puente", "escalon", "laberinto"].slice(0, n))
-	else:
-		picks.assign(ALL_SITES.slice(0, n))
+	picks.assign(ground.slice(0, n_ground) + air.slice(0, n - n_ground))
+	_shuffle(picks, rng)
 
 	# Todo flota en el vacío: plaza central, 4 puentes, un anillo y los retos colgando del anillo.
 	# Si te caes, vuelves al anillo (ver ParkingArena.get_fall_respawn).
@@ -69,7 +88,7 @@ static func build(arena: ParkingArena, cars: Array[CarController], count: int) -
 		var ang := TAU * float(i) / float(n)
 		var site := Transform3D(Basis(Vector3.UP, -ang), Vector3.ZERO)
 		site = site * Transform3D(Basis.IDENTITY, Vector3(0.0, 0.0, -ro))
-		var def := _build_site(builder, arena, site, picks[i])
+		var def := _build_site(builder, arena, site, picks[i], rng)
 		var far_z: float = def["far_z"]
 		var tint := Color.from_hsv(float(i) / float(n), 0.75, 1.0)
 		# Piso flotante de las partes a nivel 0 del reto
@@ -216,40 +235,58 @@ static func _slab(b: TrackPiece, site: Transform3D, z0: float, z1: float, w: flo
 		_box(b, site * Transform3D(Basis.IDENTITY, Vector3(x + sx * (w * 0.5 - 0.13), 0.012, cz)), Vector3(0.25, 0.02, len), _mat("edge"), false)
 
 
-static func _build_site(b: TrackPiece, arena: ParkingArena, site: Transform3D, kind: String) -> Dictionary:
+static func _build_site(b: TrackPiece, arena: ParkingArena, site: Transform3D, kind: String, rng: RandomNumberGenerator) -> Dictionary:
+	# Cada sitio cambia de forma en cada partida (alturas, anchos, saltos, lado de los muros...)
+	var s := 1.0 if rng.randf() < 0.5 else -1.0 # espejo izquierda/derecha
 	match kind:
 		"techo":
 			# Rampa a un techo, puesto arriba, rampa de bajada al otro lado
-			_strip(b, site, 0.0, 0.0, -20.0, 5.0, 7.0)
-			_strip(b, site, -20.0, 5.0, -36.0, 5.0, 11.0)
-			_strip(b, site, -36.0, 5.0, -56.0, 0.0, 7.0)
-			return {"spot": _spot_xf(0.0, 5.0, -28.0), "far_z": -60.0, "turn_z": -56.0,
-				"entry": [{"p": Vector3(0, 0, 0)}, {"p": Vector3(0, 5, -21), "v": 12.0}],
-				"exit": [{"p": Vector3(0, 5, -37), "v": 10.0}, {"p": Vector3(0, 0, -58)}]}
+			var h := snappedf(rng.randf_range(4.5, 7.0), 0.25)
+			var top := rng.randf_range(12.0, 18.0)
+			var tw := rng.randf_range(8.5, 10.5)
+			var up := h * 4.0
+			_strip(b, site, 0.0, 0.0, -up, h, 7.0)
+			_strip(b, site, -up, h, -up - top, h, tw)
+			_strip(b, site, -up - top, h, -up - top - up, 0.0, 7.0)
+			var end := -up * 2.0 - top
+			return {"spot": _spot_xf(0.0, h, -up - top * 0.5), "far_z": end - 4.0, "turn_z": end,
+				"entry": [{"p": Vector3(0, 0, 0)}, {"p": Vector3(0, h, -up - 1.0), "v": 12.0}],
+				"exit": [{"p": Vector3(0, h, -up - top - 1.0), "v": 10.0}, {"p": Vector3(0, 0, end - 2.0)}]}
 		"isla":
-			# Rampa con trampolín, 8 m de vacío y una isla con el puesto
+			# Rampa con trampolín, vacío y una isla con el puesto
+			var gap := snappedf(rng.randf_range(7.0, 10.5), 0.5)
+			var iw := rng.randf_range(7.5, 10.0)
 			_strip(b, site, 0.0, 0.0, -18.0, 3.5, 7.0)
 			_strip(b, site, -18.0, 3.5, -22.0, 3.5 + 4.0 * KICK_GRADE, 7.0, "kick")
-			_strip(b, site, -30.0, 4.0, -62.0, 4.0, 10.0)
-			_strip(b, site, -62.0, 4.0, -78.0, 0.0, 7.0)
-			return {"spot": _spot_xf(0.0, 4.0, -54.0), "far_z": -82.0, "turn_z": -78.0,
-				"entry": [{"p": Vector3(0, 0, 0)}, {"p": Vector3(0, 3.5, -18)}, {"p": Vector3(0, 4.0, -40), "v": 30.0}],
-				"exit": [{"p": Vector3(0, 4, -63), "v": 10.0}, {"p": Vector3(0, 0, -80)}]}
+			var z0 := -22.0 - gap
+			_strip(b, site, z0, 4.0, z0 - 32.0, 4.0, iw)
+			_strip(b, site, z0 - 32.0, 4.0, z0 - 48.0, 0.0, 7.0)
+			return {"spot": _spot_xf(0.0, 4.0, z0 - 24.0), "far_z": z0 - 52.0, "turn_z": z0 - 48.0,
+				"entry": [{"p": Vector3(0, 0, 0)}, {"p": Vector3(0, 3.5, -18)}, {"p": Vector3(0, 4.0, z0 - 10.0), "v": 30.0}],
+				"exit": [{"p": Vector3(0, 4, z0 - 33.0), "v": 10.0}, {"p": Vector3(0, 0, z0 - 50.0)}]}
 		"puente":
-			# Subida, viga de 3.4 m de ancho, plataforma con el puesto y bajada
-			_strip(b, site, 0.0, 0.0, -16.0, 4.0, 7.0)
-			_strip(b, site, -16.0, 4.0, -34.0, 4.0, 3.4, "beam", false)
-			_strip(b, site, -34.0, 4.0, -48.0, 4.0, 9.0)
-			_strip(b, site, -48.0, 4.0, -64.0, 0.0, 7.0)
-			return {"spot": _spot_xf(0.0, 4.0, -41.0), "far_z": -68.0, "turn_z": -64.0,
-				"entry": [{"p": Vector3(0, 0, 0)}, {"p": Vector3(0, 4, -16), "v": 11.0}, {"p": Vector3(0, 4, -33), "v": 11.0}],
-				"exit": [{"p": Vector3(0, 4, -49), "v": 10.0}, {"p": Vector3(0, 0, -66)}]}
+			# Subida, viga angosta, plataforma con el puesto y bajada
+			var bw := snappedf(rng.randf_range(2.7, 3.5), 0.1)
+			var bl := rng.randf_range(16.0, 26.0)
+			var h := rng.randf_range(4.0, 6.0)
+			var up := h * 4.0
+			_strip(b, site, 0.0, 0.0, -up, h, 7.0)
+			_strip(b, site, -up, h, -up - bl, h, bw, "beam", false)
+			var p0 := -up - bl
+			_strip(b, site, p0, h, p0 - 14.0, h, 9.0)
+			_strip(b, site, p0 - 14.0, h, p0 - 14.0 - up, 0.0, 7.0)
+			var end := p0 - 14.0 - up
+			return {"spot": _spot_xf(0.0, h, p0 - 7.0), "far_z": end - 4.0, "turn_z": end,
+				"entry": [{"p": Vector3(0, 0, 0)}, {"p": Vector3(0, h, -up), "v": 11.0}, {"p": Vector3(0, h, p0 + 1.0), "v": 11.0}],
+				"exit": [{"p": Vector3(0, h, p0 - 15.0), "v": 10.0}, {"p": Vector3(0, 0, end - 2.0)}]}
 		"escalon":
-			# Subida y un escalón de 1.25 m que solo se pasa con el mini-salto
+			# Subida y un escalón que solo se pasa con el mini-salto
+			var st := snappedf(rng.randf_range(1.05, 1.25), 0.05)
+			var y1 := 3.0 + st
 			_strip(b, site, 0.0, 0.0, -14.0, 3.0, 7.0)
 			_strip(b, site, -14.0, 3.0, -26.0, 3.0, 7.0)
-			_strip(b, site, -28.0, 4.25, -42.0, 4.25, 8.0, "road", true, 4.25)
-			_strip(b, site, -42.0, 4.25, -60.0, 0.0, 7.0)
+			_strip(b, site, -28.0, y1, -42.0, y1, 8.0, "road", true, y1)
+			_strip(b, site, -42.0, y1, -60.0, 0.0, 7.0)
 			var sign := Label3D.new()
 			sign.text = "⬆ ¡SALTA! (Shift/F)"
 			sign.font_size = 72
@@ -257,69 +294,155 @@ static func _build_site(b: TrackPiece, arena: ParkingArena, site: Transform3D, k
 			sign.modulate = Color("#facc15")
 			sign.outline_size = 16
 			sign.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-			sign.position = site * Vector3(0.0, 7.6, -28.0)
+			sign.position = site * Vector3(0.0, y1 + 3.35, -28.0)
 			arena.add_child(sign)
-			return {"spot": _spot_xf(0.0, 4.25, -36.0), "far_z": -64.0, "turn_z": -60.0, "hops": [Vector3(0.0, 4.25, -28.0)],
-				"entry": [{"p": Vector3(0, 0, 0)}, {"p": Vector3(0, 3, -15), "v": 16.0}, {"p": Vector3(0, 4.25, -29), "v": 12.0}],
-				"exit": [{"p": Vector3(0, 4.25, -43), "v": 10.0}, {"p": Vector3(0, 0, -62)}]}
+			return {"spot": _spot_xf(0.0, y1, -36.0), "far_z": -64.0, "turn_z": -60.0, "hops": [Vector3(0.0, y1, -28.0)],
+				"entry": [{"p": Vector3(0, 0, 0)}, {"p": Vector3(0, 3, -15), "v": 16.0}, {"p": Vector3(0, y1, -29), "v": 12.0}],
+				"exit": [{"p": Vector3(0, y1, -43), "v": 10.0}, {"p": Vector3(0, 0, -62)}]}
 		"laberinto":
-			# Pasaje en zigzag entre muros; el puesto queda escondido detrás del segundo muro
+			# Pasaje en zigzag entre 2 o 3 muros; el puesto queda escondido detrás del último
+			var nw := 2 if rng.randf() < 0.45 else 3
+			var zl := -12.0 * nw
+			var len := -zl + 16.0
 			for x in [-8.0, 8.0]:
-				_box(b, site * Transform3D(Basis.IDENTITY, Vector3(x, 1.2, -20.0)), Vector3(0.5, 2.4, 40.0), _mat("wall"), true)
-			_box(b, site * Transform3D(Basis.IDENTITY, Vector3(-2.75, 1.2, -12.0)), Vector3(10.5, 2.4, 0.5), _mat("wall_red"), true)
-			_box(b, site * Transform3D(Basis.IDENTITY, Vector3(2.75, 1.2, -24.0)), Vector3(10.5, 2.4, 0.5), _mat("wall_red"), true)
-			return {"spot": _spot_xf(0.0, 0.0, -32.5), "far_z": -44.0, "turn_z": -40.0, "base": [[2.0, -40.0, 17.0]], "entry_hw": 8.5,
-				"entry": [{"p": Vector3(0, 0, 0), "v": 10.0}, {"p": Vector3(5.2, 0, -7), "v": 7.0}, {"p": Vector3(5.2, 0, -16), "v": 7.0},
-					{"p": Vector3(-5.2, 0, -20), "v": 6.0}, {"p": Vector3(-5.2, 0, -26), "v": 6.0}, {"p": Vector3(0, 0, -28.5), "v": 5.0}],
-				"exit": [{"p": Vector3(0, 0, -42), "v": 10.0}]}
+				_box(b, site * Transform3D(Basis.IDENTITY, Vector3(x, 1.2, -len * 0.5)), Vector3(0.5, 2.4, len), _mat("wall"), true)
+			var entry: Array = [{"p": Vector3(0, 0, 0), "v": 10.0}]
+			var side := s
+			for i in range(nw):
+				var zw := -12.0 * float(i + 1)
+				_box(b, site * Transform3D(Basis.IDENTITY, Vector3(-side * 2.75, 1.2, zw)), Vector3(10.5, 2.4, 0.5), _mat("wall_red" if i % 2 == 0 else "wall"), true)
+				entry.append({"p": Vector3(side * 5.2, 0, zw + 5.0), "v": 7.0})
+				entry.append({"p": Vector3(side * 5.2, 0, zw - 3.5), "v": 6.0})
+				side = -side
+			entry.append({"p": Vector3(0, 0, zl - 4.5), "v": 5.0})
+			return {"spot": _spot_xf(0.0, 0.0, zl - 8.5), "far_z": -len - 4.0, "turn_z": -len, "base": [[2.0, -len, 17.0]], "entry_hw": 8.5,
+				"entry": entry, "exit": [{"p": Vector3(0, 0, -len - 2.0), "v": 10.0}]}
 		"tunel":
 			# Túnel bajo y oscuro; el puesto está adentro
-			for x in [-3.4, 3.4]:
-				_box(b, site * Transform3D(Basis.IDENTITY, Vector3(x, 1.4, -20.0)), Vector3(0.6, 2.8, 32.0), _mat("wall"), true)
-			_box(b, site * Transform3D(Basis.IDENTITY, Vector3(0.0, 3.0, -20.0)), Vector3(7.4, 0.4, 32.0), _mat("roof"), true)
-			return {"spot": _spot_xf(0.0, 0.0, -27.0), "far_z": -40.0, "turn_z": -36.0, "base": [[1.0, -36.0, 8.0]], "entry_hw": 4.0,
+			var tl := rng.randf_range(26.0, 38.0)
+			var hx := snappedf(rng.randf_range(3.0, 3.4), 0.1)
+			var end := -4.0 - tl - 4.0
+			for x in [-hx, hx]:
+				_box(b, site * Transform3D(Basis.IDENTITY, Vector3(x, 1.4, -4.0 - tl * 0.5)), Vector3(0.6, 2.8, tl), _mat("wall"), true)
+			_box(b, site * Transform3D(Basis.IDENTITY, Vector3(0.0, 3.0, -4.0 - tl * 0.5)), Vector3(hx * 2.0 + 0.6, 0.4, tl), _mat("roof"), true)
+			return {"spot": _spot_xf(0.0, 0.0, -4.0 - tl * rng.randf_range(0.55, 0.75)), "far_z": end - 4.0, "turn_z": end, "base": [[1.0, end, 8.0]], "entry_hw": hx + 0.6,
 				"entry": [{"p": Vector3(0, 0, 0)}, {"p": Vector3(0, 0, -6), "v": 12.0}],
-				"exit": [{"p": Vector3(0, 0, -38), "v": 12.0}]}
+				"exit": [{"p": Vector3(0, 0, end - 2.0), "v": 12.0}]}
 		"slalom":
 			# Postes alternados en un pasillo; el puesto queda al final, entre muros
+			var np := rng.randi_range(4, 6)
+			var zs := -7.0 * float(np) - 8.5
+			var len := -zs + 6.0
 			for x in [-6.0, 6.0]:
-				_box(b, site * Transform3D(Basis.IDENTITY, Vector3(x, 1.0, -22.0)), Vector3(0.5, 2.0, 40.0), _mat("wall"), true)
-			var px := 2.4
-			for z in [-8.0, -15.0, -22.0, -29.0]:
+				_box(b, site * Transform3D(Basis.IDENTITY, Vector3(x, 1.0, -len * 0.5)), Vector3(0.5, 2.0, len), _mat("wall"), true)
+			var px := 2.4 * s
+			var entry: Array = [{"p": Vector3(0, 0, 0), "v": 12.0}]
+			for i in range(np):
+				var z := -8.0 - 7.0 * float(i)
 				_box(b, site * Transform3D(Basis.IDENTITY, Vector3(px, 1.0, z)), Vector3(2.8, 2.0, 1.2), _mat("wall_red"), true)
+				entry.append({"p": Vector3(-px * 1.33, 0, z), "v": 8.0 if i < np - 1 else 7.0})
 				px = -px
-			return {"spot": _spot_xf(0.0, 0.0, -37.5), "far_z": -46.0, "turn_z": -42.0, "base": [[2.0, -42.0, 13.0]], "entry_hw": 6.5,
-				"entry": [{"p": Vector3(0, 0, 0), "v": 12.0}, {"p": Vector3(-3.2, 0, -8), "v": 8.0}, {"p": Vector3(3.2, 0, -15), "v": 8.0},
-					{"p": Vector3(-3.2, 0, -22), "v": 8.0}, {"p": Vector3(3.2, 0, -29), "v": 7.0}, {"p": Vector3(0, 0, -33), "v": 5.0}],
-				"exit": [{"p": Vector3(0, 0, -44), "v": 10.0}]}
+			entry.append({"p": Vector3(0, 0, zs + 4.5), "v": 5.0})
+			return {"spot": _spot_xf(0.0, 0.0, zs), "far_z": -len - 4.0, "turn_z": -len, "base": [[2.0, -len, 13.0]], "entry_hw": 6.5,
+				"entry": entry, "exit": [{"p": Vector3(0, 0, -len - 2.0), "v": 10.0}]}
 		"bajo_puente":
 			# Puesto escondido debajo de una plataforma baja
-			_box(b, site * Transform3D(Basis.IDENTITY, Vector3(0.0, 2.3, -22.0)), Vector3(12.0, 0.5, 18.0), _mat("roof"), true)
+			var rh := snappedf(rng.randf_range(2.0, 2.4), 0.05)
+			_box(b, site * Transform3D(Basis.IDENTITY, Vector3(0.0, rh, -22.0)), Vector3(12.0, 0.5, 18.0), _mat("roof"), true)
 			for x in [-5.6, 5.6]:
 				for z in [-14.0, -30.0]:
-					_box(b, site * Transform3D(Basis.IDENTITY, Vector3(x, 1.1, z)), Vector3(0.7, 2.2, 0.7), _mat("wall_red"), true)
+					_box(b, site * Transform3D(Basis.IDENTITY, Vector3(x, (rh - 0.25) * 0.5, z)), Vector3(0.7, rh - 0.25, 0.7), _mat("wall_red"), true)
+			# Postes extra en la entrada: hay que entrar por un hueco
+			_box(b, site * Transform3D(Basis.IDENTITY, Vector3(s * 2.0, (rh - 0.25) * 0.5, -13.0)), Vector3(5.0, rh - 0.25, 0.7), _mat("wall_red"), true)
 			return {"spot": _spot_xf(0.0, 0.0, -22.0), "far_z": -38.0, "turn_z": -34.0, "base": [[2.0, -34.0, 13.0]], "entry_hw": 6.5,
-				"entry": [{"p": Vector3(0, 0, 0)}, {"p": Vector3(0, 0, -12), "v": 10.0}],
+				"entry": [{"p": Vector3(0, 0, 0)}, {"p": Vector3(-s * 2.8, 0, -8), "v": 9.0}, {"p": Vector3(-s * 2.8, 0, -14), "v": 7.0}],
 				"exit": [{"p": Vector3(0, 0, -36), "v": 12.0}]}
 		"garaje":
 			# Rampa larga a un garaje en altura con paredes a los lados
-			_strip(b, site, 0.0, 0.0, -22.0, 5.5, 7.0)
-			_strip(b, site, -22.0, 5.5, -36.0, 5.5, 9.0)
-			_strip(b, site, -36.0, 5.5, -58.0, 0.0, 7.0)
-			for x in [-2.3, 2.3]:
-				_box(b, site * Transform3D(Basis.IDENTITY, Vector3(x, 6.5, -29.5)), Vector3(0.4, 2.0, 6.0), _mat("wall"), true)
-			_box(b, site * Transform3D(Basis.IDENTITY, Vector3(0.0, 7.7, -29.5)), Vector3(5.0, 0.4, 6.0), _mat("roof"), false)
-			return {"spot": _spot_xf(0.0, 5.5, -29.5), "far_z": -62.0, "turn_z": -58.0,
-				"entry": [{"p": Vector3(0, 0, 0)}, {"p": Vector3(0, 5.5, -23), "v": 9.0}],
-				"exit": [{"p": Vector3(0, 5.5, -37), "v": 9.0}, {"p": Vector3(0, 0, -60)}]}
+			var h := snappedf(rng.randf_range(5.0, 7.0), 0.25)
+			var up := h * 4.0
+			var gw := snappedf(rng.randf_range(2.2, 2.4), 0.05)
+			_strip(b, site, 0.0, 0.0, -up, h, 7.0)
+			_strip(b, site, -up, h, -up - 14.0, h, 9.0)
+			_strip(b, site, -up - 14.0, h, -up * 2.0 - 14.0, 0.0, 7.0)
+			var gz := -up - 7.5
+			for x in [-gw, gw]:
+				_box(b, site * Transform3D(Basis.IDENTITY, Vector3(x, h + 1.0, gz)), Vector3(0.4, 2.0, 6.0), _mat("wall"), true)
+			_box(b, site * Transform3D(Basis.IDENTITY, Vector3(0.0, h + 2.2, gz)), Vector3(gw * 2.0 + 0.4, 0.4, 6.0), _mat("roof"), false)
+			var end := -up * 2.0 - 14.0
+			return {"spot": _spot_xf(0.0, h, gz), "far_z": end - 4.0, "turn_z": end,
+				"entry": [{"p": Vector3(0, 0, 0)}, {"p": Vector3(0, h, -up - 1.0), "v": 9.0}],
+				"exit": [{"p": Vector3(0, h, -up - 15.0), "v": 9.0}, {"p": Vector3(0, 0, end - 2.0)}]}
 		"contenedores":
 			# Rampa empinada a un contenedor angosto; se sale saltando al piso
+			var cw := snappedf(rng.randf_range(4.2, 5.0), 0.1)
 			_strip(b, site, 0.0, 0.0, -14.0, 3.6, 7.0)
-			_strip(b, site, -14.0, 3.6, -32.0, 3.6, 5.0, "container")
+			_strip(b, site, -14.0, 3.6, -32.0, 3.6, cw, "container")
 			return {"spot": _spot_xf(0.0, 3.6, -25.0), "far_z": -40.0, "turn_z": -30.0,
 				"entry": [{"p": Vector3(0, 0, 0)}, {"p": Vector3(0, 3.6, -15), "v": 10.0}],
 				"exit": [{"p": Vector3(0, 3.6, -31), "v": 9.0}, {"p": Vector3(0, 0, -38)}]}
+		"doble_salto":
+			# Dos trampolines seguidos: isla de paso y luego la isla con el puesto
+			var g1 := snappedf(rng.randf_range(6.0, 8.5), 0.5)
+			var g2 := snappedf(rng.randf_range(6.0, 8.5), 0.5)
+			_strip(b, site, 0.0, 0.0, -18.0, 3.5, 7.0)
+			_strip(b, site, -18.0, 3.5, -22.0, 3.5 + 4.0 * KICK_GRADE, 7.0, "kick")
+			var a0 := -22.0 - g1
+			_strip(b, site, a0, 4.0, a0 - 24.0, 4.0, 7.0)
+			_strip(b, site, a0 - 24.0, 4.0, a0 - 28.0, 4.0 + 4.0 * KICK_GRADE, 7.0, "kick")
+			var b0 := a0 - 28.0 - g2
+			_strip(b, site, b0, 4.5, b0 - 26.0, 4.5, 9.0)
+			_strip(b, site, b0 - 26.0, 4.5, b0 - 42.0, 0.0, 7.0)
+			return {"spot": _spot_xf(0.0, 4.5, b0 - 19.0), "far_z": b0 - 46.0, "turn_z": b0 - 42.0,
+				"entry": [{"p": Vector3(0, 0, 0)}, {"p": Vector3(0, 3.5, -18)}, {"p": Vector3(0, 4.0, a0 - 6.0), "v": 30.0},
+					{"p": Vector3(0, 4.0, a0 - 24.0), "v": 30.0}, {"p": Vector3(0, 4.5, b0 - 8.0), "v": 30.0}],
+				"exit": [{"p": Vector3(0, 4.5, b0 - 27.0), "v": 10.0}, {"p": Vector3(0, 0, b0 - 44.0)}]}
+		"zigzag":
+			# Tablones angostos en zigzag a 5 m de altura entre plataformas pequeñas
+			var h := 5.0
+			var pw := snappedf(rng.randf_range(3.0, 3.6), 0.1)
+			var ox := 4.5 * s
+			_strip(b, site, 0.0, 0.0, -20.0, h, 7.0)
+			_deck(b, site, Vector3(0.0, h, -23.0), 8.0, 6.0)
+			_plank(b, site, Vector3(0.0, h, -25.5), Vector3(ox, h, -36.5), pw)
+			_deck(b, site, Vector3(ox, h, -39.0), 8.0, 6.0)
+			_plank(b, site, Vector3(ox, h, -41.5), Vector3(-ox, h, -53.5), pw)
+			_deck(b, site, Vector3(-ox, h, -60.0), 9.0, 14.0)
+			var dsite := site * Transform3D(Basis.IDENTITY, Vector3(-ox, 0.0, 0.0))
+			_strip(b, dsite, -67.0, h, -87.0, 0.0, 7.0)
+			return {"spot": _spot_xf(-ox, h, -60.5), "far_z": -91.0, "turn_z": -87.0, "entry_hw": 3.5,
+				"entry": [{"p": Vector3(0, 0, 0)}, {"p": Vector3(0, h, -21.0), "v": 10.0}, {"p": Vector3(0, h, -24.5), "v": 7.0},
+					{"p": Vector3(ox, h, -37.5), "v": 7.0}, {"p": Vector3(ox, h, -40.5), "v": 6.0}, {"p": Vector3(-ox, h, -54.5), "v": 6.0}],
+				"exit": [{"p": Vector3(-ox, h, -68.0), "v": 9.0}, {"p": Vector3(-ox, 0, -88.0), "v": 14.0}, {"p": Vector3(0, 0, -89.0), "v": 10.0}]}
 	return {"spot": _spot_xf(0.0, 0.0, -10.0), "far_z": -16.0, "entry": [], "exit": []}
+
+
+static func _deck(b: TrackPiece, site: Transform3D, top: Vector3, w: float, l: float) -> void:
+	# Plataforma flotante rectangular con el techo en top.y
+	_box(b, site * Transform3D(Basis.IDENTITY, top + Vector3(0.0, -0.35, 0.0)), Vector3(w, 0.7, l), _mat("road"), true)
+	_box(b, site * Transform3D(Basis.IDENTITY, top + Vector3(0.0, -0.72, 0.0)), Vector3(w + 0.1, 0.06, l + 0.1), _mat("side"), false)
+	for sx in [-1.0, 1.0]:
+		_box(b, site * Transform3D(Basis.IDENTITY, top + Vector3(sx * (w * 0.5 - 0.13), 0.012, 0.0)), Vector3(0.25, 0.02, l), _mat("edge"), false)
+
+
+static func _plank(b: TrackPiece, site: Transform3D, p0: Vector3, p1: Vector3, w: float) -> void:
+	# Tablón recto (plano) de p0 a p1, angosto y sin barandas
+	var d := p1 - p0
+	var yaw := atan2(-d.x, -d.z)
+	var bas := Basis(Vector3.UP, yaw)
+	var mid := (p0 + p1) * 0.5
+	var len := Vector2(d.x, d.z).length() + 1.0
+	_box(b, site * Transform3D(bas, mid + Vector3(0.0, -0.35, 0.0)), Vector3(w, 0.7, len), _mat("beam"), true)
+	for sx in [-1.0, 1.0]:
+		_box(b, site * Transform3D(bas, mid + Vector3(0.0, 0.012, 0.0) + bas * Vector3(sx * (w * 0.5 - 0.13), 0.0, 0.0)), Vector3(0.25, 0.02, len), _mat("edge"), false)
+
+
+static func _shuffle(arr: Array, rng: RandomNumberGenerator) -> void:
+	for i in range(arr.size() - 1, 0, -1):
+		var j := rng.randi_range(0, i)
+		var t = arr[i]
+		arr[i] = arr[j]
+		arr[j] = t
 
 
 static func _spot_xf(x: float, y: float, z: float) -> Transform3D:

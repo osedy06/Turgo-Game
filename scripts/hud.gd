@@ -1170,7 +1170,7 @@ func _build_hub_modes_view(parent: Control) -> void:
 		{
 			"id": "parking_chaos",
 			"title": "PARQUEO\nDE RETOS",
-			"sub": "Saltos • Escondites • Precisión",
+			"sub": "Al azar • Saltos • Precisión",
 			"img": "res://assets/ui/card_parqueo.jpg",
 			"color": Color("#fb7185"),
 		},
@@ -1868,7 +1868,7 @@ func _set_parking_count(pid: int) -> void:
 
 
 func _parking_hint() -> String:
-	return "🅿️ Pistas flotantes en el vacío: estaciona en TODOS los puestos (techo, isla con salto, puente angosto, escalón…). Si caes, vuelves al anillo. Gana quien termine primero."
+	return "🅿️ Pistas flotantes que cambian en cada partida: retos al azar (doble salto, tablones en zigzag, isla, puente angosto, laberinto…). Estaciona en TODOS. Si caes, vuelves al anillo. Gana quien termine primero."
 
 
 func _set_parkour_route(rid: String) -> void:

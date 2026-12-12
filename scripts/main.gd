@@ -1619,6 +1619,7 @@ func _start_parking_chaos_mode(reset_scores_flag: bool = true) -> void:
 	parking_time_left = PARKING_TIME_BASE + PARKING_TIME_PER_SPOT * float(parking_count)
 	parking_arena.set_guide_target(_get_local_car())
 	parking_arena.spot_claimed.connect(_on_parking_spot_claimed)
+	hud.show_toast("🅿️ Retos al azar: %d puestos · Semilla #%d" % [parking_arena.spots.size(), ParkingChallengeBuilder.last_seed], Color("#38bdf8"))
 	_refresh_scenic_island_clearance()
 
 	state = GameState.COUNTDOWN
@@ -2288,7 +2289,7 @@ func _refresh_scenic_island_clearance() -> void:
 
 		if is_instance_valid(parking_arena):
 			# Las pistas flotantes del parqueo llegan hasta ~150 m del centro
-			if ipos.length() < 160.0:
+			if ipos.length() < 195.0:
 				blocked = true
 		elif is_instance_valid(collapse_arena):
 			# Keep clear of the Final Collapse Island footprint
