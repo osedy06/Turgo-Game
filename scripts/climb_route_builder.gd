@@ -9,9 +9,9 @@ extends RefCounted
 ## Usa la misma curva suave que el modo Carreras (RaceTrackBuilder) para el trazado en
 ## planta, y encima le aplica un perfil de altura por secciones.
 
-enum Kind {FLAT, RAMP, LEDGE, BEAM, KICK, GAP, LAND, CHECKPOINT, SUMMIT, PLANK, PGAP, STEPGAP}
+enum Kind {FLAT, RAMP, LEDGE, BEAM, KICK, GAP, LAND, CHECKPOINT, SUMMIT, PLANK, PGAP, STEPGAP, DROPGAP}
 # Tramos que no se dibujan (vacío): salto con trampolín, hueco entre tablones y escalón
-const NODRAW: Array[int] = [Kind.GAP, Kind.PGAP, Kind.STEPGAP]
+const NODRAW: Array[int] = [Kind.GAP, Kind.PGAP, Kind.STEPGAP, Kind.DROPGAP]
 const PLANK_DROP := 0.25 # cada tablón empieza un poco más abajo que donde terminó el anterior
 const STEP_RISE := 1.25 # escalón: muro que solo se pasa con el mini-salto (Shift/F)
 
@@ -31,6 +31,7 @@ const CAR_HALF_WIDTH := 0.71
 const SUPPORT_BOTTOM_Y := -48.0
 
 static var _mats: Dictionary = {}
+static var pillars := true # en la torre no: atravesarían los pisos de abajo
 
 
 static func difficulty_for_theme(theme_id: String) -> int:
@@ -42,6 +43,17 @@ static func difficulty_for_theme(theme_id: String) -> int:
 
 
 static func generate(rng: RandomNumberGenerator, difficulty: int) -> Dictionary:
+	# Parkour = escalar una torre (subir y bajar). Si por algún motivo no sale, ruta clásica.
+	for _t in range(60):
+		var tower := generate_tower(rng, difficulty)
+		if not tower.is_empty():
+			pillars = false
+			return tower
+	pillars = true
+	return generate_classic(rng, difficulty)
+
+
+static func generate_classic(rng: RandomNumberGenerator, difficulty: int) -> Dictionary:
 	# Se prueban varios trazados y se queda el que deja más tramos con ruta alterna.
 	var best: Dictionary = {}
 	var best_score := -1
@@ -587,8 +599,11 @@ static func build_pieces(route: Dictionary, theme_id: String) -> Array[TrackPiec
 			cp_num += 1
 			p.set_meta("climb_cp", cp_num)
 			for br in route.get("branches", []):
-				if int(br["cp_from"]) == cp_num:
+				if br.has("cp_from") and int(br["cp_from"]) == cp_num:
 					_attach_branch(p, br, theme_id)
+		for br in route.get("branches", []):
+			if br.has("at") and int(br["at"]) >= a and int(br["at"]) < b:
+				_attach_branch(p, br, theme_id)
 	return pieces
 
 
@@ -771,7 +786,7 @@ static func _build_piece_mesh(p: TrackPiece, samples: PackedVector3Array, kinds:
 
 	# Pilar de soporte bajo la ruta (sin colisión): se pierde hacia el vacío
 	var mid_i := (s + e) / 2
-	if not (kinds[mid_i] in NODRAW) and samples[mid_i].y > 4.0 and seg_idx % 2 == 0:
+	if pillars and not (kinds[mid_i] in NODRAW) and samples[mid_i].y > 4.0 and seg_idx % 2 == 0:
 		var top := samples[mid_i].y - TrackPiece.ROAD_THICKNESS
 		var h := top - SUPPORT_BOTTOM_Y
 		var pillar := MeshInstance3D.new()
@@ -787,3 +802,248 @@ static func _build_piece_mesh(p: TrackPiece, samples: PackedVector3Array, kinds:
 		pillar.position = inv * Vector3(samples[mid_i].x, top - h * 0.5, samples[mid_i].z)
 		p.add_child(pillar)
 		p._all_meshes.append(pillar)
+
+
+
+# ---------------------------------------------------------------------------
+# TORRE: tramos rectos que suben (rampas empinadas, saltos, escalones, vigas, tablones)
+# o bajan (bajadas, caídas), unidos por plataformas de esquina (90° o vuelta en U) dentro
+# de una huella chica: la ruta se apila hacia arriba. Muchos tramos tienen un segundo
+# carril al lado (saltos o vigas) que llega a la misma esquina.
+const T_HALF := 40.0 # la torre ocupa como máximo un cuadrado de 80 m
+const T_PAD_W := 17.0
+const T_LANE_W := 5.6
+const T_ALT_OFF := 6.0
+const T_CORNER_R := 9.5
+const T_CLEAR_Y := 7.5 # dos pisos que se tapan deben estar al menos así de separados
+
+
+static func generate_tower(rng: RandomNumberGenerator, difficulty: int) -> Dictionary:
+	var d := clampi(difficulty, 0, 5)
+	var target_h := 42.0 + 6.0 * float(d)
+	var w := {
+		"samples": PackedVector3Array([Vector3(0.0, 0.0, -START_LEN)]),
+		"kinds": PackedInt32Array(),
+		"widths": PackedFloat32Array(),
+		"grades": PackedFloat32Array(),
+		"heading": 0.0,
+		"hops": [],
+	}
+	var checkpoints: Array[int] = []
+	var branches: Array = []
+	var occ: Array = [] # [Vector3 pos, ancho]
+	_tw_seg_run(w, 6, Kind.FLAT, ENTRY_WIDTH, 0.0)
+	for q in (w["samples"] as PackedVector3Array):
+		occ.append([q, ENTRY_WIDTH])
+	var corners := 0
+	var stall := 0
+	var last_type := ""
+	var spin := 1.0 if rng.randf() < 0.5 else -1.0
+	var ext_min := Vector2(0.0, -START_LEN)
+	var ext_max := Vector2(0.0, -START_LEN)
+	while (w["samples"] as PackedVector3Array)[(w["samples"] as PackedVector3Array).size() - 1].y < target_h and stall < 80:
+		var trial := w.duplicate(true)
+		var from := (trial["samples"] as PackedVector3Array).size()
+		var m := rng.randi_range(12, 18)
+		var types := ["rampa", "rampa", "salto", "escalon", "viga", "tablones"]
+		var cur_y: float = (trial["samples"] as PackedVector3Array)[from - 1].y
+		if cur_y > 12.0:
+			types.append("bajada")
+			types.append("caida")
+		if d >= 2:
+			types.append("salto")
+			types.append("escalon")
+		var t: String = types[rng.randi_range(0, types.size() - 1)]
+		if t == last_type:
+			stall += 1
+			continue
+		var y_start := (trial["samples"] as PackedVector3Array)[from - 1].y
+		_tw_run(trial, rng, t, m, d)
+		var run_end := (trial["samples"] as PackedVector3Array).size()
+		# Esquina
+		# Casi siempre se gira hacia el mismo lado (espiral); a veces vuelta en U o al revés
+		var roll := rng.randf()
+		var side := spin
+		var ang := 90.0
+		if roll > 0.85:
+			ang = 180.0
+		elif roll > 0.72:
+			side = -spin
+		_tw_seg_run(trial, 2, Kind.CHECKPOINT, T_PAD_W, 0.0)
+		_tw_arc(trial, T_CORNER_R, ang, side, Kind.CHECKPOINT, T_PAD_W)
+		_tw_seg_run(trial, 2, Kind.CHECKPOINT, T_PAD_W, 0.0)
+		# Validar: dentro de la huella y sin chocar con pisos anteriores
+		var ok := true
+		var ss: PackedVector3Array = trial["samples"]
+		var ww: PackedFloat32Array = trial["widths"]
+		for i in range(from, ss.size()):
+			# Huella máxima de la torre (y nada detrás de la salida)
+			if ss[i].z > -START_LEN + 2.0 or maxf(ext_max.x, ss[i].x) - minf(ext_min.x, ss[i].x) > 2.0 * T_HALF or maxf(ext_max.y, ss[i].z) - minf(ext_min.y, ss[i].z) > 2.0 * T_HALF:
+				ok = false
+				break
+			var wi: float = ww[mini(i - 1, ww.size() - 1)]
+			var excl := 18 if i - from < 9 else 4
+			for k in range(0, maxi(0, occ.size() - excl)):
+				var o: Array = occ[k]
+				var q: Vector3 = o[0]
+				if Vector2(ss[i].x - q.x, ss[i].z - q.z).length() < (wi + float(o[1])) * 0.5 + 1.0 and absf(ss[i].y - q.y) < T_CLEAR_Y:
+					ok = false
+					break
+			if not ok:
+				break
+		if not ok:
+			stall += 1
+			continue
+		# Segundo carril (opcional) al lado del tramo
+		var alt := {}
+		if corners >= 1 and t != "caida" and rng.randf() < 0.9:
+			var a_side := 1.0 if rng.randf() < 0.5 else -1.0
+			alt = _tw_alt_lane(rng, ss, from - 1, run_end - 1, a_side, d)
+			if not alt.is_empty():
+				# El carril alterno tampoco puede chocar con pisos anteriores
+				var asmp: PackedVector3Array = alt["samples"]
+				for q in range(3, asmp.size() - 3):
+					for k in range(0, maxi(0, occ.size() - 18)):
+						var oq: Vector3 = occ[k][0]
+						if Vector2(asmp[q].x - oq.x, asmp[q].z - oq.z).length() < (4.4 + float(occ[k][1])) * 0.5 + 1.0 and absf(asmp[q].y - oq.y) < T_CLEAR_Y:
+							alt = {}
+							break
+					if alt.is_empty():
+						break
+		w = trial
+		for i in range(from, ss.size()):
+			occ.append([ss[i], float(ww[mini(i - 1, ww.size() - 1)])])
+			ext_min = Vector2(minf(ext_min.x, ss[i].x), minf(ext_min.y, ss[i].z))
+			ext_max = Vector2(maxf(ext_max.x, ss[i].x), maxf(ext_max.y, ss[i].z))
+		if not alt.is_empty():
+			alt["at"] = from - 1
+			branches.append(alt)
+			# Se insertan antes del tramo recién agregado (así no cuentan como "lo último")
+			var ins_at := occ.size() - (ss.size() - from)
+			for q in (alt["samples"] as PackedVector3Array):
+				occ.insert(ins_at, [q, 4.4])
+				ins_at += 1
+		corners += 1
+		if ang > 100.0:
+			spin = -spin
+		if corners % 2 == 0:
+			checkpoints.append(run_end + 3)
+		last_type = t
+		stall = 0
+	if (w["samples"] as PackedVector3Array)[(w["samples"] as PackedVector3Array).size() - 1].y < target_h * 0.8:
+		return {}
+	# Cima: recta final hacia la meta (que no choque con nada)
+	var fin := w.duplicate(true)
+	var f0 := (fin["samples"] as PackedVector3Array).size()
+	_tw_seg_run(fin, END_RESERVE, Kind.SUMMIT, 10.5, 0.0)
+	var fs: PackedVector3Array = fin["samples"]
+	for i in range(f0, fs.size()):
+		for k in range(0, maxi(0, occ.size() - (18 if i - f0 < 9 else 4))):
+			var q: Vector3 = occ[k][0]
+			if Vector2(fs[i].x - q.x, fs[i].z - q.z).length() < (10.5 + float(occ[k][1])) * 0.5 + 1.0 and absf(fs[i].y - q.y) < T_CLEAR_Y:
+				return {}
+	w = fin
+	var samples: PackedVector3Array = w["samples"]
+	var kinds: PackedInt32Array = w["kinds"]
+	var widths: PackedFloat32Array = w["widths"]
+	var n := samples.size()
+	kinds.append(kinds[kinds.size() - 1])
+	widths.append(widths[widths.size() - 1])
+	for j in range(mini(8, n)):
+		samples[n - 1 - j].y += 0.02 * (1.0 - float(j) / 8.0)
+	# Checkpoints válidos: con 3 muestras de plataforma a cada lado
+	var cps: Array[int] = []
+	for c in checkpoints:
+		if c + 3 < n - END_RESERVE:
+			cps.append(c)
+	return {"samples": samples, "kinds": kinds, "widths": widths, "checkpoints": cps, "hops": w["hops"], "branches": branches, "tower": true}
+
+
+static func _tw_push(w: Dictionary, kind: int, width: float, dy: float) -> void:
+	var smp: PackedVector3Array = w["samples"]
+	var p := smp[smp.size() - 1] + _dir(w["heading"]) * STEP
+	p.y = smp[smp.size() - 1].y + dy
+	_push(w, p, kind, width, 0.0)
+
+
+static func _tw_seg_run(w: Dictionary, count: int, kind: int, width: float, grade: float) -> void:
+	for _k in range(count):
+		_tw_push(w, kind, width, grade * STEP)
+
+
+static func _tw_arc(w: Dictionary, radius: float, angle_deg: float, side: float, kind: int, width: float) -> void:
+	var steps := maxi(2, int(round(deg_to_rad(angle_deg) * radius / STEP)))
+	var dh := angle_deg / float(steps) * side
+	for _k in range(steps):
+		var smp: PackedVector3Array = w["samples"]
+		w["heading"] = float(w["heading"]) + dh * 0.5
+		var p := smp[smp.size() - 1] + _dir(w["heading"]) * STEP
+		p.y = smp[smp.size() - 1].y
+		w["heading"] = float(w["heading"]) + dh * 0.5
+		_push(w, p, kind, width, 0.0)
+
+
+static func _tw_run(w: Dictionary, rng: RandomNumberGenerator, t: String, m: int, d: int) -> void:
+	var lw := T_LANE_W - 0.15 * float(d)
+	match t:
+		"rampa":
+			_tw_seg_run(w, m, Kind.RAMP, lw, rng.randf_range(0.15, 0.2 + 0.008 * float(d)))
+		"salto":
+			_tw_seg_run(w, 6, Kind.FLAT, lw + 0.8, 0.04)
+			_tw_seg_run(w, 2, Kind.KICK, lw + 0.8, KICK_GRADE)
+			var top: float = (w["samples"] as PackedVector3Array)[(w["samples"] as PackedVector3Array).size() - 1].y
+			_tw_push(w, Kind.GAP, 0.0, 0.0)
+			_tw_push(w, Kind.GAP, 0.0, -LAND_DROP)
+			_tw_seg_run(w, 4, Kind.LAND, lw + 1.6, 0.0)
+			_tw_seg_run(w, maxi(2, m - 14), Kind.RAMP, lw, 0.14)
+		"escalon":
+			_tw_seg_run(w, 6, Kind.RAMP, lw, 0.1)
+			_tw_push(w, Kind.STEPGAP, 0.0, STEP_RISE)
+			(w["hops"] as Array).append((w["kinds"] as PackedInt32Array).size())
+			_tw_seg_run(w, maxi(3, m - 7), Kind.RAMP, lw, 0.12)
+		"viga":
+			_tw_seg_run(w, m, Kind.BEAM, 3.6 - 0.12 * float(d), 0.11)
+		"tablones":
+			var k := 0
+			while k + 5 <= m:
+				_tw_seg_run(w, 4, Kind.PLANK, 4.4 - 0.12 * float(d), 0.17)
+				_tw_push(w, Kind.PGAP, 0.0, -PLANK_DROP)
+				k += 5
+			_tw_seg_run(w, maxi(2, m - k), Kind.PLANK, 4.4 - 0.12 * float(d), 0.12)
+		"bajada":
+			_tw_seg_run(w, m, Kind.RAMP, lw, -rng.randf_range(0.1, 0.16))
+		"caida":
+			_tw_seg_run(w, 6, Kind.RAMP, lw, 0.18)
+			_tw_push(w, Kind.DROPGAP, 0.0, -2.4)
+			_tw_seg_run(w, maxi(3, m - 7), Kind.RAMP, lw, 0.06)
+
+
+static func _tw_alt_lane(rng: RandomNumberGenerator, ss: PackedVector3Array, a: int, b: int, side: float, d: int) -> Dictionary:
+	# Carril paralelo de la esquina a la esquina, a T_ALT_OFF del centro.
+	var fa := RaceTrackBuilder.frame_at(ss, a)
+	var dir := -fa.basis.z
+	dir.y = 0.0
+	dir = dir.normalized()
+	var right := Vector3(-dir.z, 0.0, dir.x)
+	var n := b - a + 1
+	if n < 12:
+		return {}
+	var pts := PackedVector3Array()
+	for k in range(n):
+		var p := ss[a] + dir * STEP * float(k) + right * side * T_ALT_OFF
+		p.y = 0.0
+		pts.append(p)
+	var style := "saltos" if rng.randf() < 0.5 else "vigas"
+	var br := _fill_branch(pts, 2, style, d, ss[a].y, ss[b].y)
+	if br.is_empty():
+		br = _fill_branch(pts, 2, "vigas" if style == "saltos" else "saltos", d, ss[a].y, ss[b].y)
+		style = "vigas" if style == "saltos" else "saltos"
+	if br.is_empty():
+		return {}
+	var bw: PackedFloat32Array = br["widths"]
+	for k in range(bw.size()):
+		bw[k] = minf(bw[k], 4.4)
+	br["widths"] = bw
+	br["style"] = style
+	br["side"] = side
+	return br

@@ -20,6 +20,7 @@ var all_waypoint_lane_scales: PackedFloat32Array = PackedFloat32Array()
 # Bordes de escalones donde hay que usar el mini-salto (los bots también saltan ahí)
 var all_hop_points: Array[Vector3] = []
 var extra_clear_points: Array[Vector3] = [] # rutas alternas del parkour (el paisaje no debe taparlas)
+var tower_scenery := false # parkour en torre: el paisaje va alrededor, no entre pisos
 
 var _pieces_root: Node3D
 var _scenery_root: Node3D
@@ -43,6 +44,7 @@ func _ensure_pieces_root() -> void:
 
 
 func clear_all() -> void:
+	tower_scenery = false
 	_ensure_pieces_root()
 	clear_ghost()
 	for child in _pieces_root.get_children():
@@ -498,6 +500,7 @@ func build_extreme_climb(theme_id: String, seed_val: int = 0) -> int:
 	placed_pieces.append(start_piece)
 
 	var route := ClimbRouteBuilder.generate(rng, ClimbRouteBuilder.difficulty_for_theme(theme_id))
+	tower_scenery = bool(route.get("tower", false))
 	var cp_total := 0
 	for seg in ClimbRouteBuilder.build_pieces(route, theme_id):
 		_pieces_root.add_child(seg)
@@ -856,6 +859,23 @@ func refresh_biome_scenery() -> void:
 		"espacio", "futurista":
 			island_prop = "space_asteroid_island"
 			accent_prop = "crystal_spire"
+
+	if tower_scenery:
+		# Torre del parkour: islas alrededor de la torre (nunca entre sus pisos)
+		var bmin := Vector3(INF, INF, INF)
+		var bmax := Vector3(-INF, -INF, -INF)
+		for wp in all_world_waypoints + extra_clear_points:
+			bmin = bmin.min(wp)
+			bmax = bmax.max(wp)
+		var center := (bmin + bmax) * 0.5
+		var half := maxf(bmax.x - bmin.x, bmax.z - bmin.z) * 0.5
+		for k in range(16):
+			var a := TAU * float(k) / 16.0 + rng.randf_range(-0.15, 0.15)
+			var r := half * 1.42 + rng.randf_range(18.0, 40.0)
+			var pos := Vector3(center.x + sin(a) * r, lerpf(bmin.y - 8.0, bmax.y + 4.0, rng.randf()), center.z - cos(a) * r)
+			var sc := rng.randf_range(1.6, 2.8)
+			VisualProps.spawn_glb(_scenery_root, island_prop, pos, Vector3(0.0, rng.randf_range(0.0, 360.0), 0.0), Vector3(sc, sc * rng.randf_range(0.85, 1.3), sc))
+		return
 
 	var warn_ids: Array[String] = [
 		"sharp_l_left", "sharp_l_right", "narrow_l_left", "narrow_l_right",
