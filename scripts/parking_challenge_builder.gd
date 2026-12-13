@@ -77,8 +77,11 @@ static func build(arena: ParkingArena, cars: Array[CarController], count: int, s
 		var b := Basis(Vector3.UP, deg_to_rad(45.0 + 90.0 * k))
 		var mid := PLAZA_HALF - 1.0 + spoke_len * 0.5
 		_box(builder, Transform3D(b, b * Vector3(0.0, -0.35, -mid)), Vector3(SPOKE_W, 0.7, spoke_len), _mat("road"), true)
-		for sx in [-1.0, 1.0]:
-			_box(builder, Transform3D(b, b * Vector3(sx * (SPOKE_W * 0.5 - 0.15), 0.012, -mid)), Vector3(0.25, 0.02, spoke_len), _mat("edge"), false)
+		var nseg := int(spoke_len / 2.0)
+		for q in range(nseg):
+			var zq := PLAZA_HALF - 1.0 + (float(q) + 0.5) * spoke_len / float(nseg)
+			for sx in [-1.0, 1.0]:
+				_box(builder, Transform3D(b, b * Vector3(sx * (SPOKE_W * 0.5 - 0.35), 0.015, -zq)), Vector3(0.7, 0.03, spoke_len / float(nseg)), _mat("curb_r" if q % 2 == 0 else "curb_w"), false)
 	_build_ring(builder, ring_radius, RING_HALF_W)
 
 	arena._sites.clear()
@@ -173,7 +176,9 @@ static func _build_ring(b: TrackPiece, r: float, hw: float) -> void:
 	white.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var edge := SurfaceTool.new()
 	edge.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var segs := 120
+	var edge_w := SurfaceTool.new()
+	edge_w.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var segs := int(TAU * r / 2.0)
 	var th := Vector3(0.0, -0.7, 0.0)
 	var up := Vector3(0.0, 0.015, 0.0)
 	for k in range(segs):
@@ -191,15 +196,16 @@ static func _build_ring(b: TrackPiece, r: float, hw: float) -> void:
 		var side: SurfaceTool = red if (k / 2) % 2 == 0 else white
 		TrackPiece._add_quad_cw(side, o0 + th, o1 + th, o1, o0, d0)
 		TrackPiece._add_quad_cw(side, i0, i1, i1 + th, i0 + th, -d0)
-		var ew := 0.25
-		TrackPiece._add_quad_cw(edge, o0 + up, o1 + up, o1 - d1 * ew + up, o0 - d0 * ew + up, Vector3.UP)
-		TrackPiece._add_quad_cw(edge, i0 + d0 * ew + up, i1 + d1 * ew + up, i1 + up, i0 + up, Vector3.UP)
+		var ew := 0.7
+		var et: SurfaceTool = edge if k % 2 == 0 else edge_w
+		TrackPiece._add_quad_cw(et, o0 + up, o1 + up, o1 - d1 * ew + up, o0 - d0 * ew + up, Vector3.UP)
+		TrackPiece._add_quad_cw(et, i0 + d0 * ew + up, i1 + d1 * ew + up, i1 + up, i0 + up, Vector3.UP)
 	var body := StaticBody3D.new()
 	body.collision_layer = 1
 	body.collision_mask = 0
 	b.add_child(body)
 	b._all_colliders.append(body)
-	for pair in [[top, "road", true], [red, "side", false], [white, "wall", false], [edge, "edge", false]]:
+	for pair in [[top, "road", true], [red, "side", false], [white, "side", false], [edge, "curb_r", false], [edge_w, "curb_w", false]]:
 		var mi := MeshInstance3D.new()
 		mi.mesh = (pair[0] as SurfaceTool).commit()
 		mi.material_override = _mat(pair[1])
@@ -219,7 +225,7 @@ static func _build_ring(b: TrackPiece, r: float, hw: float) -> void:
 		cyl.height = 40.0
 		cyl.radial_segments = 10
 		pil.mesh = cyl
-		pil.material_override = _mat("side" if k % 2 == 0 else "roof")
+		pil.material_override = RaceTrackBuilder.style_mat("concrete_dark")
 		pil.position = Vector3(sin(a) * r, -20.7, -cos(a) * r)
 		b.add_child(pil)
 		b._all_meshes.append(pil)
@@ -246,7 +252,8 @@ static func _build_site(b: TrackPiece, arena: ParkingArena, site: Transform3D, k
 			var tw := rng.randf_range(8.5, 10.5)
 			var up := h * 4.0
 			_strip(b, site, 0.0, 0.0, -up, h, 7.0)
-			_strip(b, site, -up, h, -up - top, h, tw)
+			_strip(b, site, -up, h, -up - top, h, tw, "road", false)
+			_garage_building(b, arena, site, -up, -up - top, tw, h)
 			_strip(b, site, -up - top, h, -up - top - up, 0.0, 7.0)
 			var end := -up * 2.0 - top
 			return {"spot": _spot_xf(0.0, h, -up - top * 0.5), "far_z": end - 4.0, "turn_z": end,
@@ -261,6 +268,7 @@ static func _build_site(b: TrackPiece, arena: ParkingArena, site: Transform3D, k
 			var z0 := -22.0 - gap
 			_strip(b, site, z0, 4.0, z0 - 32.0, 4.0, iw)
 			_strip(b, site, z0 - 32.0, 4.0, z0 - 48.0, 0.0, 7.0)
+			_hoop(b, site, Vector3(0.0, 6.2, -22.0 - gap * 0.5), 0)
 			return {"spot": _spot_xf(0.0, 4.0, z0 - 24.0), "far_z": z0 - 52.0, "turn_z": z0 - 48.0,
 				"entry": [{"p": Vector3(0, 0, 0)}, {"p": Vector3(0, 3.5, -18)}, {"p": Vector3(0, 4.0, z0 - 10.0), "v": 30.0}],
 				"exit": [{"p": Vector3(0, 4, z0 - 33.0), "v": 10.0}, {"p": Vector3(0, 0, z0 - 50.0)}]}
@@ -363,7 +371,8 @@ static func _build_site(b: TrackPiece, arena: ParkingArena, site: Transform3D, k
 			var up := h * 4.0
 			var gw := snappedf(rng.randf_range(2.2, 2.4), 0.05)
 			_strip(b, site, 0.0, 0.0, -up, h, 7.0)
-			_strip(b, site, -up, h, -up - 14.0, h, 9.0)
+			_strip(b, site, -up, h, -up - 14.0, h, 9.0, "road", false)
+			_garage_building(b, arena, site, -up, -up - 14.0, 9.0, h)
 			_strip(b, site, -up - 14.0, h, -up * 2.0 - 14.0, 0.0, 7.0)
 			var gz := -up - 7.5
 			for x in [-gw, gw]:
@@ -393,6 +402,8 @@ static func _build_site(b: TrackPiece, arena: ParkingArena, site: Transform3D, k
 			var b0 := a0 - 28.0 - g2
 			_strip(b, site, b0, 4.5, b0 - 26.0, 4.5, 9.0)
 			_strip(b, site, b0 - 26.0, 4.5, b0 - 42.0, 0.0, 7.0)
+			_hoop(b, site, Vector3(0.0, 6.2, -22.0 - g1 * 0.5), 0)
+			_hoop(b, site, Vector3(0.0, 6.7, a0 - 28.0 - g2 * 0.5), 1)
 			return {"spot": _spot_xf(0.0, 4.5, b0 - 19.0), "far_z": b0 - 46.0, "turn_z": b0 - 42.0,
 				"entry": [{"p": Vector3(0, 0, 0)}, {"p": Vector3(0, 3.5, -18)}, {"p": Vector3(0, 4.0, a0 - 6.0), "v": 30.0},
 					{"p": Vector3(0, 4.0, a0 - 24.0), "v": 30.0}, {"p": Vector3(0, 4.5, b0 - 8.0), "v": 30.0}],
@@ -415,6 +426,48 @@ static func _build_site(b: TrackPiece, arena: ParkingArena, site: Transform3D, k
 					{"p": Vector3(ox, h, -37.5), "v": 7.0}, {"p": Vector3(ox, h, -40.5), "v": 6.0}, {"p": Vector3(-ox, h, -54.5), "v": 6.0}],
 				"exit": [{"p": Vector3(-ox, h, -68.0), "v": 9.0}, {"p": Vector3(-ox, 0, -88.0), "v": 14.0}, {"p": Vector3(0, 0, -89.0), "v": 10.0}]}
 	return {"spot": _spot_xf(0.0, 0.0, -10.0), "far_z": -16.0, "entry": [], "exit": []}
+
+
+static func _hoop(b: TrackPiece, site: Transform3D, c: Vector3, idx: int) -> void:
+	# Aro luminoso en el aire para pasar saltando (solo decorado)
+	var mi := MeshInstance3D.new()
+	var tm := TorusMesh.new()
+	tm.inner_radius = 3.3
+	tm.outer_radius = 3.8
+	tm.rings = 32
+	tm.ring_segments = 8
+	mi.mesh = tm
+	var col := Color("#4ade80") if idx % 2 == 0 else Color("#facc15")
+	mi.material_override = VisualProps.make_emissive_mat(col, 1.6, 0.3)
+	mi.transform = site * Transform3D(Basis(Vector3.RIGHT, PI * 0.5), c)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	b.add_child(mi)
+	b._all_meshes.append(mi)
+
+
+static func _garage_building(b: TrackPiece, arena: ParkingArena, site: Transform3D, z0: float, z1: float, w: float, h: float) -> void:
+	# Edificio de parqueo bajo la terraza: columnas, pisos y letrero P (sin colisión)
+	var cz := (z0 + z1) * 0.5
+	var len := absf(z1 - z0)
+	var bottom := -22.0
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 0.0, 1.0]:
+			var hh := h - 0.7 - bottom
+			_box(b, site * Transform3D(Basis.IDENTITY, Vector3(sx * (w * 0.5 - 0.5), bottom + hh * 0.5, cz + sz * (len * 0.5 - 0.5))), Vector3(0.7, hh, 0.7), _mat("side"), false)
+	var y := h - 3.4
+	while y > -14.0:
+		_box(b, site * Transform3D(Basis.IDENTITY, Vector3(0.0, y, cz)), Vector3(w, 0.5, len), RaceTrackBuilder.style_mat("concrete"), false)
+		_box(b, site * Transform3D(Basis.IDENTITY, Vector3(0.0, y + 0.55, cz)), Vector3(w + 0.05, 0.6, len + 0.05), _mat("curb_w"), false)
+		y -= 3.4
+	var p := Label3D.new()
+	p.text = "P"
+	p.font_size = 220
+	p.pixel_size = 0.02
+	p.outline_size = 24
+	p.modulate = Color("#38bdf8")
+	p.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	p.position = site * Vector3(w * 0.5 + 1.0, h - 4.5, cz)
+	arena.add_child(p)
 
 
 static func _deck(b: TrackPiece, site: Transform3D, top: Vector3, w: float, l: float) -> void:
@@ -488,18 +541,33 @@ static func _strip(b: TrackPiece, site: Transform3D, z0: float, y0: float, z1: f
 		col.shape = mi.mesh.create_trimesh_shape()
 		body.add_child(col)
 	# Bordes blancos para ver dónde termina
-	var edge := MeshInstance3D.new()
-	var est := SurfaceTool.new()
-	est.begin(Mesh.PRIMITIVE_TRIANGLES)
+	# Bordillos rojo/blanco cada 2 m (más angostos en vigas)
+	var cw := 0.25 if w < 4.0 else 0.6
 	var up := Vector3(0.0, 0.02, 0.0)
-	TrackPiece._add_quad_cw(est, l0 + up, l1 + up, l1 + Vector3(0.25, 0.0, 0.0) + up, l0 + Vector3(0.25, 0.0, 0.0) + up, Vector3.UP)
-	TrackPiece._add_quad_cw(est, r0 - Vector3(0.25, 0.0, 0.0) + up, r1 - Vector3(0.25, 0.0, 0.0) + up, r1 + up, r0 + up, Vector3.UP)
-	edge.mesh = est.commit()
-	edge.material_override = _mat("edge")
-	edge.transform = site
-	edge.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	b.add_child(edge)
-	b._all_meshes.append(edge)
+	var nseg := maxi(1, int(absf(z1 - z0) / 2.0))
+	var ests := [SurfaceTool.new(), SurfaceTool.new()]
+	for st2 in ests:
+		(st2 as SurfaceTool).begin(Mesh.PRIMITIVE_TRIANGLES)
+	for q in range(nseg):
+		var ta := float(q) / float(nseg)
+		var tb := float(q + 1) / float(nseg)
+		var et: SurfaceTool = ests[q % 2]
+		var la := l0.lerp(l1, ta) + up
+		var lb := l0.lerp(l1, tb) + up
+		var ra := r0.lerp(r1, ta) + up
+		var rb := r0.lerp(r1, tb) + up
+		TrackPiece._add_quad_cw(et, la, lb, lb + Vector3(cw, 0.0, 0.0), la + Vector3(cw, 0.0, 0.0), Vector3.UP)
+		TrackPiece._add_quad_cw(et, ra - Vector3(cw, 0.0, 0.0), rb - Vector3(cw, 0.0, 0.0), rb, ra, Vector3.UP)
+	for q in range(2):
+		var edge := MeshInstance3D.new()
+		edge.mesh = (ests[q] as SurfaceTool).commit()
+		if edge.mesh == null:
+			continue
+		edge.material_override = _mat("curb_r" if q == 0 else "curb_w")
+		edge.transform = site
+		edge.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		b.add_child(edge)
+		b._all_meshes.append(edge)
 
 
 static func _box(b: TrackPiece, xf: Transform3D, size: Vector3, mat: Material, collide: bool) -> void:
@@ -525,7 +593,11 @@ static func _mat(key: String) -> StandardMaterial3D:
 		"roof":
 			m = TrackPiece._make_mat(Color("#475569"), 0.7, 0.1)
 		"side":
-			m = TrackPiece._make_mat(Color("#b91c1c"), 0.6, 0.05)
+			m = TrackPiece._make_mat(Color("#a3a3a3"), 0.92, 0.0)
+		"curb_r":
+			m = RaceTrackBuilder.style_mat("curb_r")
+		"curb_w":
+			m = RaceTrackBuilder.style_mat("curb_w")
 		"kick":
 			m = TrackPiece._make_mat(Color("#f59e0b"), 0.5, 0.1, Color("#f59e0b"), 0.35)
 		"beam":

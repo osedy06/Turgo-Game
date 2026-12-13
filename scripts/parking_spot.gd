@@ -276,6 +276,22 @@ func _build_visuals_and_trigger() -> void:
 	_add_border_bar(Vector3(0.0, 0.06, -bay_l * 0.5), Vector3(bay_w + 0.24, 0.08, 0.24))
 	_add_border_bar(Vector3(0.0, 0.06, bay_l * 0.5), Vector3(bay_w + 0.24, 0.08, 0.24))
 
+	if multi and strict:
+		# Zona P holográfica: paredes translúcidas que brillan alrededor del puesto
+		var holo := StandardMaterial3D.new()
+		holo.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		holo.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		holo.cull_mode = BaseMaterial3D.CULL_DISABLED
+		holo.albedo_color = Color(free_col.r, free_col.g, free_col.b, 0.22)
+		for hp in [[Vector3(-bay_w * 0.5, 0.8, 0.0), Vector3(0.04, 1.6, bay_l)], [Vector3(bay_w * 0.5, 0.8, 0.0), Vector3(0.04, 1.6, bay_l)], [Vector3(0.0, 0.8, -bay_l * 0.5), Vector3(bay_w, 1.6, 0.04)]]:
+			var hm := MeshInstance3D.new()
+			var hb := BoxMesh.new()
+			hb.size = hp[1]
+			hm.mesh = hb
+			hm.position = hp[0]
+			hm.material_override = holo
+			hm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(hm)
 	var p_mat := _make_mat(Color.WHITE, free_col, 0.6)
 	_add_static_bar(Vector3(-0.35, 0.05, 0.0), Vector3(0.26, 0.04, 1.5), p_mat)
 	_add_static_bar(Vector3(0.12, 0.05, -0.62), Vector3(0.82, 0.04, 0.26), p_mat)
