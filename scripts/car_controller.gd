@@ -102,8 +102,9 @@ var ai_lane_scales: PackedFloat32Array = PackedFloat32Array() # por waypoint; va
 var ai_jump_points: Array[Vector3] = [] # rampas de salto de Carrera: llegar a fondo
 var race_wind_on: bool = false # Carrera: saltos con viento cruzado (RaceTrackBuilder.wind_zones)
 var speed_scale: float = 1.0 # Carrera: más velocidad punta
-var drift_grip: float = 2.7 # agarre lateral mientras derrapas (más bajo = derrapes más largos)
+var drift_grip: float = 2.2 # agarre lateral mientras derrapas (más bajo = derrapes más largos)
 var _speed_lines: CPUParticles3D = null
+var _drift_blend: float = 0.0 # 0 = agarre normal, 1 = derrape pleno (entra y sale suave)
 var ai_hop_points: Array[Vector3] = [] # escalones: el bot usa el mini-salto al llegar
 var ai_waypoint_idx: int = 0
 var ai_parking_arena: ParkingArena = null
@@ -341,6 +342,7 @@ func is_human() -> bool:
 
 func _reset_motion_state(t: Transform3D) -> void:
 	# Estado común a reiniciar y reaparecer.
+	_drift_blend = 0.0
 	global_transform = t
 	velocity = Vector3.ZERO
 	last_grounded_y = t.origin.y
@@ -659,8 +661,8 @@ func _physics_process(delta: float) -> void:
 
 	# Drift state & 2-tier mini-turbo charge (boosted by class drift_charge_rate)
 	# El derrape se inicia girando y se mantiene mientras sostengas el botón; la dirección queda fijada.
-	var can_start_drift := drift_held and on_floor and fwd_speed > 8.5 and absf(steer) > 0.3
-	var keep_drift := is_drifting and drift_held and fwd_speed > 6.0 and (on_floor or _coyote_timer > 0.0)
+	var can_start_drift := drift_held and on_floor and fwd_speed > 8.0 and absf(steer) > 0.22
+	var keep_drift := is_drifting and drift_held and fwd_speed > 4.5 and (on_floor or _coyote_timer > 0.0)
 	if can_start_drift and not is_drifting:
 		drift_dir = signf(steer)
 	if keep_drift or (can_start_drift and not is_drifting):
@@ -675,7 +677,8 @@ func _physics_process(delta: float) -> void:
 			_drift_tier = new_tier
 			drift_tier_reached.emit(self, new_tier)
 		# Dirección efectiva del derrape: siempre hacia drift_dir, más cerrada o más abierta según el input.
-		steer = drift_dir * clampf(0.7 + 0.45 * tight, 0.3, 1.15)
+		# Más sutil: el giro del derrape es más abierto y se controla más con la dirección
+		steer = drift_dir * clampf(0.55 + 0.45 * tight, 0.15, 1.0)
 	else:
 		if is_drifting and on_floor:
 			if drift_charge >= 1.2:
@@ -687,16 +690,24 @@ func _physics_process(delta: float) -> void:
 		drift_charge = 0.0
 		_drift_tier = 0
 
+	# El derrape entra en ~0.35 s y al soltar sigue deslizando ~0.5 s (más largo y suave)
+	_drift_blend = move_toward(_drift_blend, 1.0 if is_drifting else 0.0, delta * (2.9 if is_drifting else 2.0))
+
 	# Steering (very limited in mid-air so lining up jumps requires skill)
 	var speed_factor := clampf(absf(fwd_speed) / 6.0, 0.0, 1.0)
 	if absf(fwd_speed) > 0.45:
 		var dir_sign := 1.0 if fwd_speed >= -0.2 else -1.0
-		var active_turn := drift_turn_speed if is_drifting else turn_speed
+		var active_turn := lerpf(turn_speed, drift_turn_speed * 0.9, _drift_blend)
 		var air_mult := 1.0 if on_floor else 0.14
 		# A alta velocidad el giro se reduce (más estable); en derrape no, porque ahí es donde se cierra la curva.
 		var hs_t := clampf((absf(fwd_speed) - 8.0) / maxf(1.0, max_speed - 8.0), 0.0, 1.0)
-		var high_speed_mult := 1.0 if is_drifting else lerpf(1.0, HIGH_SPEED_STEER_MULT, hs_t * hs_t)
-		rotate_y(steer * active_turn * speed_factor * dir_sign * air_mult * high_speed_mult * delta)
+		var high_speed_mult := lerpf(lerpf(1.0, HIGH_SPEED_STEER_MULT, hs_t * hs_t), 1.0, _drift_blend)
+		# Derrape controlado: pasado ~28° de deslizamiento el carro deja de cerrarse (no trompea)
+		var slip_mult := 1.0
+		if _drift_blend > 0.0 and fwd_speed > 1.0:
+			var slip_deg := rad_to_deg(absf(atan2(lat_speed, fwd_speed)))
+			slip_mult = lerpf(1.0, clampf(1.0 - (slip_deg - 28.0) / 12.0, 0.12, 1.0), _drift_blend)
+		rotate_y(steer * active_turn * speed_factor * dir_sign * air_mult * high_speed_mult * slip_mult * delta)
 
 		forward = -global_transform.basis.z
 		forward.y = 0.0
@@ -743,9 +754,17 @@ func _physics_process(delta: float) -> void:
 			grip = 1.8
 		elif is_on_ice:
 			grip = clampf(1.25 * ice_grip_mult, 0.9, 9.2)
-		elif is_drifting:
-			grip = drift_grip * weather_grip_mult
+		elif _drift_blend > 0.0:
+			grip = lerpf(grip, drift_grip * weather_grip_mult, _drift_blend)
+		var spd_before := Vector2(fwd_speed, lat_speed).length()
 		lat_speed = lerpf(lat_speed, 0.0, clampf(grip * delta, 0.0, 1.0))
+		if _drift_blend > 0.0 and fwd_speed > 0.0 and _knockback_timer <= 0.0:
+			# En derrape la velocidad se conserva: el carro desliza largo en vez de frenarse
+			var spd_after := Vector2(fwd_speed, lat_speed).length()
+			if spd_after > 0.5:
+				var keep := lerpf(spd_after, spd_before * (1.0 - 0.35 * delta), _drift_blend) / spd_after
+				fwd_speed *= keep
+				lat_speed *= keep
 
 		# Skill-based ramp launch calibrated strictly for real front jump ramps (>=16°), never banked curves or wallrides!
 		var fn := get_floor_normal()

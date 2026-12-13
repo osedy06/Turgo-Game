@@ -129,6 +129,7 @@ func _ready() -> void:
 	sfx = SFXManager.new()
 	sfx.name = "SFXManager"
 	add_child(sfx)
+	_setup_music()
 
 	net = NetworkManager.new()
 	net.name = "NetworkManager"
@@ -1172,7 +1173,7 @@ func _start_driving_race(cfg: Dictionary) -> void:
 		# Aceleración más progresiva: aquí gana quien maneja mejor, no quien acelera más.
 		c.accel_scale = 0.55
 		c.speed_scale = 1.15 # más velocidad punta: las L y los saltos se sienten
-		c.drift_grip = 2.1 # derrapes más largos
+		c.drift_grip = 1.6 # derrapes más largos (desliza más)
 		c.manual_gearbox = manual and c.is_human()
 	var lay_txt := "CIRCUITO · %d VUELTA(S)" % laps if layout == "circuit" else "TRAMO A → B"
 	hud.show_toast("🏁 %s · Caja %s · Semilla #%d" % [lay_txt, "MANUAL (E/Q)" if manual else "AUTOMÁTICA", current_random_seed], weather.get_season_accent_color())
@@ -1185,7 +1186,7 @@ func _reset_driving_flags() -> void:
 		c.laps_total = 1
 		c.accel_scale = 1.0
 		c.speed_scale = 1.0
-		c.drift_grip = 2.7
+		c.drift_grip = 2.2
 		c.race_wind_on = false
 		c.manual_gearbox = false
 
@@ -2352,6 +2353,33 @@ func _refresh_scenic_island_clearance() -> void:
 					break
 
 		node.visible = not blocked
+
+
+var music: AudioStreamPlayer = null
+
+
+func _setup_music() -> void:
+	# Música de fondo original (tools/generar_musica.py): suena en todo el juego, M la silencia
+	var st := load("res://assets/audio/musica_carrera.ogg") as AudioStreamOggVorbis
+	if st == null:
+		return
+	st.loop = true
+	st.loop_offset = 7.5 # la intro suena solo la primera vez
+	music = AudioStreamPlayer.new()
+	music.name = "Music"
+	music.stream = st
+	music.volume_db = -9.0
+	music.process_mode = Node.PROCESS_MODE_ALWAYS
+	add_child(music)
+	music.play()
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_M:
+		if is_instance_valid(music):
+			music.stream_paused = not music.stream_paused
+			if is_instance_valid(hud):
+				hud.show_toast("🎵 Música %s (M)" % ("apagada" if music.stream_paused else "encendida"), Color("#38bdf8"))
 
 
 func _setup_input_map() -> void:

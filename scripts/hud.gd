@@ -460,7 +460,7 @@ func update_telemetry(speed_kmh: float, is_boost: bool, is_drift: bool, drift_re
 		if _human_players == 2:
 			_status_label.text = "J1: WASD+Espacio · J2: Flechas+Ctrl/Enter · C: Zoom"
 		else:
-			_status_label.text = "WASD/Flechas · Espacio: Derrape · V: Vista · C/Rueda: Zoom · R: Reaparecer · Esc: Pausa"
+			_status_label.text = "WASD/Flechas · Espacio: Derrape · V: Vista · C/Rueda: Zoom · R: Reaparecer · M: Música · Esc: Pausa"
 		_status_label.add_theme_color_override("font_color", Color("#cbd5e1"))
 
 

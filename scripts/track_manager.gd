@@ -939,7 +939,7 @@ func refresh_biome_scenery() -> void:
 			var side_m: float = 1.0 if ((i / 2) % 2 == 0) else -1.0
 			var dist_m: float = rng.randf_range(17.5, 29.0)
 			var mesa_pos: Vector3 = xf.origin + right_v * (side_m * dist_m) + fwd_v * rng.randf_range(2.0, 10.0) + Vector3(0.0, rng.randf_range(-2.2, 2.8), 0.0)
-			if _is_clear_of_track(mesa_pos, 12.5):
+			if _is_clear_of_track(mesa_pos, 17.0, 45.0):
 				var m_scale: float = rng.randf_range(1.15, 1.95)
 				VisualProps.spawn_glb(_scenery_root, island_prop, mesa_pos, Vector3(0.0, rng.randf_range(0.0, 360.0), 0.0), Vector3(m_scale, m_scale * rng.randf_range(0.85, 1.25), m_scale))
 
@@ -958,10 +958,11 @@ func refresh_biome_scenery() -> void:
 						VisualProps.spawn_glb(_scenery_root, "boulder_cluster", rock_pos, Vector3(0.0, rng.randf_range(0.0, 360.0), 0.0), Vector3.ONE * rng.randf_range(0.7, 1.2))
 
 
-func _is_clear_of_track(world_pos: Vector3, min_horiz_dist: float) -> bool:
+func _is_clear_of_track(world_pos: Vector3, min_horiz_dist: float, max_dy: float = 7.5) -> bool:
+	# max_dy: las mesas son muy altas; con pistas que suben y bajan hay que revisar todos los niveles
 	var min_sq := min_horiz_dist * min_horiz_dist
 	for wp in all_world_waypoints:
-		if absf(wp.y - world_pos.y) > 7.5:
+		if absf(wp.y - world_pos.y) > max_dy:
 			continue
 		var dx := wp.x - world_pos.x
 		var dz := wp.z - world_pos.z

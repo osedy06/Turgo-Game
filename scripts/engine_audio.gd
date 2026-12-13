@@ -16,6 +16,9 @@ var _load: float = 0.0
 var _rng := RandomNumberGenerator.new()
 var _lp_noise: float = 0.0
 var _pulse_amp: float = 1.0
+var _t: float = 0.0
+var _wobble: float = 0.0
+var _lp_wind: float = 0.0
 
 
 func _ready() -> void:
@@ -23,7 +26,7 @@ func _ready() -> void:
 	gen.mix_rate = MIX_RATE
 	gen.buffer_length = 0.12
 	stream = gen
-	volume_db = -9.0
+	volume_db = -15.0 # más bajo: que no canse; la música lleva el ritmo
 	unit_size = 14.0
 	max_distance = 80.0
 	attenuation_filter_cutoff_hz = 9000.0
@@ -37,11 +40,18 @@ func _process(delta: float) -> void:
 	var active := car.visible and not car.has_fallen
 	# Tono grave y comprimido (28–140 Hz): suena a motor grueso, no a zumbido.
 	var rpm_t := clampf((car.rpm - CarController.IDLE_RPM) / (CarController.REDLINE_RPM - CarController.IDLE_RPM), 0.0, 1.0)
-	var target_freq := 28.0 + 112.0 * pow(rpm_t, 0.9)
+	# Variación lenta del tono (ralentí irregular, carga) para que no suene siempre igual
+	_t += delta
+	_wobble = sin(_t * 1.7) * 0.6 + sin(_t * 4.3 + 1.1) * 0.4
+	var target_freq := (28.0 + 112.0 * pow(rpm_t, 0.9)) * (1.0 + 0.025 * _wobble * (1.0 - rpm_t * 0.6))
 	_freq = lerpf(_freq, target_freq, clampf(delta * 14.0, 0.0, 1.0))
 	var target_load := clampf(absf(car.throttle_input), 0.0, 1.0) if active else 0.0
 	_load = lerpf(_load, target_load, clampf(delta * 8.0, 0.0, 1.0))
-	var vol := (0.22 + 0.26 * _load) if active else 0.0
+	var vol := (0.13 + 0.17 * _load) if active else 0.0
+	# Con velocidad sostenida el motor baja un poco y entra el aire (menos zumbido constante)
+	var spd_t := clampf(car.current_speed_kmh / 110.0, 0.0, 1.0)
+	vol *= lerpf(1.0, 0.75, spd_t * (1.0 - _load * 0.4))
+	var wind_vol := 0.05 * spd_t * spd_t if active else 0.0
 	if car.is_shifting():
 		vol *= 0.5
 	# Filtro pasa-bajos: se abre un poco con el acelerador y las RPM
@@ -63,7 +73,9 @@ func _process(delta: float) -> void:
 		var sub := sin(_sub_phase * TAU) * 0.35
 		var raw := thump * _pulse_amp * 0.6 + body + sub + _rng.randf_range(-1.0, 1.0) * 0.06 * _load
 		_lp_noise = lerpf(_lp_noise, raw, alpha)
-		var smp := tanh(_lp_noise * 1.3) * vol
+		# Aire/rodadura: ruido filtrado que crece con la velocidad
+		_lp_wind = lerpf(_lp_wind, _rng.randf_range(-1.0, 1.0), 0.04)
+		var smp := tanh(_lp_noise * 1.3) * vol + _lp_wind * wind_vol
 		_playback.push_frame(Vector2(smp, smp))
 
 
