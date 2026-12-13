@@ -39,6 +39,7 @@ static var next_seed := 0 # para pruebas: fuerza la semilla de la próxima pista
 
 
 static func build(arena: ParkingArena, cars: Array[CarController], count: int, seed_val: int = 0) -> void:
+	RaceTrackBuilder.theme = "" # el parqueo usa la carretera estándar
 	var builder := TrackPiece.new()
 	builder.name = "ChallengeLot"
 	arena.add_child(builder)

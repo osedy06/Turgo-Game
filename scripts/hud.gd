@@ -1797,7 +1797,7 @@ func _refresh_summary_labels() -> void:
 			"parking_chaos":
 				_summary_mode_lbl.text = "🅿️ PARQUEO DE RETOS · %d PUESTOS POR JUGADOR" % _park_count
 			_:
-				_summary_mode_lbl.text = "🏁 TRAMO A → B · CAJA %s" % [_rand_gearbox.to_upper()]
+				_summary_mode_lbl.text = "🏁 CARRERA · 🎲 MUNDO AL AZAR · CAJA %s" % [_rand_gearbox.to_upper()]
 
 
 func _select_local_mode(mode_id: String) -> void:

@@ -31,16 +31,35 @@ static var boost_pads: Array[int] = [] # muestras con turbo en el piso (antes de
 static var tunnels: Array = [] # [desde, hasta]
 static var last_samples := PackedVector3Array()
 
-static var _road_mat: StandardMaterial3D = null
+static var _road_mats: Dictionary = {}
+## Mundo de la Carrera: cambia el asfalto y los bordillos ("" = estándar)
+static var theme: String = ""
+static var wind_mult: float = 1.0 # mundo con más o menos viento
+const THEMES := {
+	"hielo": {"road": Color("#9fd4ec"), "rough": 0.06, "metal": 0.15, "a": Color("#0ea5e9"), "b": Color("#f0f9ff")},
+	"nieve": {"road": Color("#c7d2de"), "rough": 0.9, "metal": 0.0, "a": Color("#1d4ed8"), "b": Color("#f8fafc")},
+	"desierto": {"road": Color("#a7814d"), "rough": 0.97, "metal": 0.0, "a": Color("#c2410c"), "b": Color("#fde68a")},
+	"lava": {"road": Color("#2a2420"), "rough": 0.85, "metal": 0.0, "a": Color("#f97316"), "b": Color("#1c1917"), "glow": true},
+	"agua": {"road": Color("#1b5f6e"), "rough": 0.35, "metal": 0.1, "a": Color("#14b8a6"), "b": Color("#e0f2fe")},
+	"espacio": {"road": Color("#221d4f"), "rough": 0.5, "metal": 0.2, "a": Color("#a855f7"), "b": Color("#22d3ee"), "glow": true},
+	"futurista": {"road": Color("#0d1220"), "rough": 0.3, "metal": 0.3, "a": Color("#ec4899"), "b": Color("#22d3ee"), "glow": true},
+	"cielo": {"road": Color("#dfe6ef"), "rough": 0.6, "metal": 0.0, "a": Color("#3b82f6"), "b": Color("#ffffff")},
+}
 
 
 static func road_material() -> StandardMaterial3D:
 	# Asfalto oscuro propio del modo Carreras: contrasta con la nieve, la arena o el pasto
 	# en cualquier temporada (el asfalto temático de las otras pistas cambia de color).
-	if _road_mat == null:
-		_road_mat = TrackPiece._build_asphalt_material(Color.WHITE, 0.82)
-		_road_mat.albedo_color = Color("#3d4350")
-	return _road_mat
+	if not _road_mats.has(theme):
+		var m := TrackPiece._build_asphalt_material(Color.WHITE, 0.82)
+		m.albedo_color = Color("#3d4350")
+		if THEMES.has(theme):
+			var t: Dictionary = THEMES[theme]
+			m.albedo_color = t["road"]
+			m.roughness = float(t["rough"])
+			m.metallic = float(t["metal"])
+		_road_mats[theme] = m
+	return _road_mats[theme]
 
 
 static func generate_centerline(layout: String, length_val: int, rng: RandomNumberGenerator) -> PackedVector3Array:
@@ -522,6 +541,17 @@ static var _style_mats: Dictionary = {}
 
 # Estilo "autopista elevada": bordillos rojo/blanco fijos, concreto y verde de checkpoint
 static func style_mat(key: String) -> StandardMaterial3D:
+	# Bordillos según el mundo de la Carrera
+	if (key == "curb_r" or key == "curb_w") and THEMES.has(theme):
+		var tk := key + "_" + theme
+		if not _style_mats.has(tk):
+			var t: Dictionary = THEMES[theme]
+			var c: Color = t["a"] if key == "curb_r" else t["b"]
+			if t.get("glow", false) and c.get_luminance() > 0.3:
+				_style_mats[tk] = VisualProps.make_emissive_mat(c, 1.3, 0.4)
+			else:
+				_style_mats[tk] = TrackPiece._make_mat(c, 0.6, 0.0)
+		return _style_mats[tk]
 	if _style_mats.has(key):
 		return _style_mats[key]
 	var m: StandardMaterial3D
@@ -645,7 +675,7 @@ static func wind_at(pos: Vector3) -> Vector3:
 			continue
 		if absf(ap.cross(ab) / l) > 11.0:
 			continue
-		return (z["dir"] as Vector3) * float(z["f"]) * wind_gust(z)
+		return (z["dir"] as Vector3) * float(z["f"]) * wind_gust(z) * wind_mult
 	return Vector3.ZERO
 
 
@@ -952,6 +982,28 @@ static func _beam_xf(pa: Vector3, pb: Vector3, thick: float) -> Transform3D:
 	var x := up.cross(z).normalized()
 	var y := z.cross(x)
 	return Transform3D(Basis(x, y, z) * Basis.from_scale(Vector3(thick, thick, len)), (pa + pb) * 0.5)
+
+
+static func add_checker_line(parent: Node3D, xf: Transform3D, width: float, depth: float = 3.0) -> void:
+	# Meta pintada en la carretera: cuadros blanco y negro de lado a lado
+	var mi := MeshInstance3D.new()
+	var pm := PlaneMesh.new()
+	pm.size = Vector2(width, depth)
+	mi.mesh = pm
+	var m := StandardMaterial3D.new()
+	var cols := maxi(4, int(round(width / 1.15)))
+	var rows := maxi(2, int(round(depth / 1.15)))
+	var img := Image.create(cols, rows, false, Image.FORMAT_RGB8)
+	for x in range(cols):
+		for y in range(rows):
+			img.set_pixel(x, y, Color.WHITE if (x + y) % 2 == 0 else Color("#111111"))
+	m.albedo_texture = ImageTexture.create_from_image(img)
+	m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	m.roughness = 0.7
+	mi.material_override = m
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.transform = xf * Transform3D(Basis.IDENTITY, Vector3(0.0, 0.035, 0.0))
+	parent.add_child(mi)
 
 
 static func add_gantry(parent: Node3D, xf: Transform3D, text: String, half_w: float) -> void:

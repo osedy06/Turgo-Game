@@ -927,6 +927,11 @@ func _process(delta: float) -> void:
 		var lc := _get_local_car().global_position
 		# El agua sigue al carro; la textura de olas se queda fija en el mundo y se mueve sola
 		_scenic_ocean_mesh.global_position = Vector3(snappedf(lc.x, 64.0), _ocean_y, snappedf(lc.z, 64.0))
+		if _underwater and _bubbles:
+			_bubbles.global_position = lc + Vector3(0.0, 4.0, 0.0)
+			# El clima del mundo vuelve a animar luz y niebla: bajo el agua se mantiene azul oscuro
+			if is_instance_valid(weather._world_env) and weather._world_env.environment.fog_light_color != Color("#06364d"):
+				_set_underwater_fog(weather._world_env.environment)
 		if _scenic_ocean_mat:
 			_scenic_ocean_mat.uv1_offset += Vector3(delta * 0.004, delta * 0.0025, 0.0)
 	if state == GameState.RACE:
@@ -939,7 +944,7 @@ func _process(delta: float) -> void:
 		if active_mode == GameMode.GTA_PARKOUR:
 			hud.update_parkour_stats(maxi(0, local_car.last_checkpoint_idx), parkour_total_checkpoints, local_car.parkour_falls, race_elapsed, progress)
 		elif driving_mode:
-			var lap_txt := "VUELTA %d / %d" % [mini(local_car.lap + 1, local_car.laps_total), local_car.laps_total] if local_car.lap_race else "TRAMO A → B"
+			var lap_txt := "VUELTA %d / %d" % [mini(local_car.lap + 1, local_car.laps_total), local_car.laps_total] if local_car.lap_race else weather.get_season_badge_text()
 			var info_txt := "CAJA %s" % ("MANUAL" if local_car.manual_gearbox else "AUTO")
 			var lap_time := race_elapsed - _lap_start_time
 			hud.update_driving_stats(lap_txt, info_txt, "VUELTA: %.1fs%s" % [lap_time, ("  ·  MEJOR: %.2fs" % _best_lap_time) if _best_lap_time > 0.0 else ""], race_elapsed, progress)
@@ -1174,14 +1179,20 @@ func _start_driving_race(cfg: Dictionary) -> void:
 	current_round = 1
 	endless_mode = false
 	active_max_rounds = 1
-	var sea: String = str(cfg.get("season", active_season))
+	# El mundo sale al azar con la semilla (la misma semilla repite pista y mundo)
+	var seed_in := int(cfg.get("seed", 0))
+	if seed_in == 0:
+		seed_in = randi_range(1000, 99999)
+	var sea: String = str(cfg["force_season"]) if cfg.has("force_season") else WeatherDirector.VALID_THEMES[seed_in % WeatherDirector.VALID_THEMES.size()]
 	_apply_season_theme(sea)
 	var layout: String = "circuit" if str(cfg.get("style", "circuit")) == "circuit" else "sprint"
 	var length_val := int(cfg.get("length", 24))
 	var laps := clampi(int(cfg.get("tracks", 3)), 1, 9) if layout == "circuit" else 1
 	var manual := str(cfg.get("gearbox", "auto")) == "manual"
 	driving_cfg = {"layout": layout, "length": length_val, "laps": laps, "gearbox": "manual" if manual else "auto"}
-	current_random_seed = track_manager.generate_driving_track(layout, length_val, int(cfg.get("seed", 0)), active_season)
+	current_random_seed = track_manager.generate_driving_track(layout, length_val, seed_in, active_season)
+	var wphys := _world_physics(sea)
+	RaceTrackBuilder.wind_mult = float(wphys["wind"])
 	for c in racers:
 		c.lap_race = (layout == "circuit")
 		c.laps_total = laps
@@ -1191,12 +1202,114 @@ func _start_driving_race(cfg: Dictionary) -> void:
 		c.speed_scale = 1.15 # más velocidad punta: las L y los saltos se sienten
 		c.drift_grip = 1.6 # derrapes más largos (desliza más)
 		c.manual_gearbox = manual and c.is_human()
-	var lay_txt := "CIRCUITO · %d VUELTA(S)" % laps if layout == "circuit" else "TRAMO A → B"
-	hud.show_toast("🏁 %s · Caja %s · Semilla #%d" % [lay_txt, "MANUAL (E/Q)" if manual else "AUTOMÁTICA", current_random_seed], weather.get_season_accent_color())
+		# Física propia del mundo (hielo resbala, bajo el agua y en el espacio se vuela distinto…)
+		c.track_grip = float(wphys["grip"])
+		c.gravity = float(wphys["grav"])
+		c.speed_scale *= float(wphys["speed"])
+	_apply_underwater(sea == "agua")
+	var lay_txt := "CIRCUITO · %d VUELTA(S)" % laps if layout == "circuit" else weather.get_season_badge_text()
+	hud.show_toast("🏁 %s · %s · Caja %s · Semilla #%d" % [lay_txt, wphys["note"], "MANUAL (E/Q)" if manual else "AUTOMÁTICA", current_random_seed], weather.get_season_accent_color())
 	_start_race_countdown()
 
 
+func _world_physics(sea: String) -> Dictionary:
+	# Cada mundo de la Carrera cambia cómo se maneja la pista
+	match sea:
+		"hielo":
+			return {"grip": 0.42, "grav": 30.0, "speed": 1.0, "wind": 1.0, "note": "Pista congelada: resbala"}
+		"nieve":
+			return {"grip": 0.66, "grav": 30.0, "speed": 0.97, "wind": 1.0, "note": "Nieve compacta: poco agarre"}
+		"desierto":
+			return {"grip": 0.85, "grav": 30.0, "speed": 1.0, "wind": 1.15, "note": "Arena en el asfalto"}
+		"agua":
+			return {"grip": 0.9, "grav": 23.0, "speed": 0.93, "wind": 0.8, "note": "Bajo el mar: saltos más flotantes"}
+		"espacio":
+			return {"grip": 1.0, "grav": 21.0, "speed": 1.0, "wind": 0.0, "note": "Baja gravedad"}
+		"cielo":
+			return {"grip": 1.0, "grav": 30.0, "speed": 1.0, "wind": 1.35, "note": "Viento fuerte en los saltos"}
+		"futurista":
+			return {"grip": 1.05, "grav": 30.0, "speed": 1.1, "wind": 1.0, "note": "Más velocidad"}
+		"lava":
+			return {"grip": 0.95, "grav": 30.0, "speed": 1.0, "wind": 1.0, "note": "Lava abajo: no te caigas"}
+	return {"grip": 1.0, "grav": 30.0, "speed": 1.0, "wind": 1.0, "note": "Asfalto normal"}
+
+
+var _underwater: bool = false
+var _bubbles: CPUParticles3D = null
+
+
+func _set_underwater_fog(env: Environment) -> void:
+	env.fog_enabled = true
+	env.fog_density = 0.024
+	env.fog_light_color = Color("#06364d")
+	env.fog_light_energy = 1.0
+	env.fog_sun_scatter = 0.0
+	env.fog_aerial_perspective = 0.0
+	env.fog_sky_affect = 1.0
+	if is_instance_valid(weather._sun_light):
+		weather._sun_light.light_energy = 0.55
+		weather._sun_light.light_color = Color("#9fe7ff")
+
+
+func _apply_underwater(on: bool) -> void:
+	# Acuático: la pista corre bajo el mar (superficie arriba, niebla azul y burbujas)
+	_underwater = on
+	if _scenic_ocean_mat:
+		_scenic_ocean_mat.cull_mode = BaseMaterial3D.CULL_DISABLED if on else BaseMaterial3D.CULL_BACK
+	var env: Environment = weather._world_env.environment if weather and is_instance_valid(weather._world_env) else null
+	if env:
+		if on:
+			if not has_meta("fog_saved"):
+				set_meta("fog_saved", [env.fog_enabled, env.fog_density, env.fog_light_color, env.fog_light_energy, env.fog_sun_scatter, env.fog_aerial_perspective, env.fog_sky_affect])
+			_set_underwater_fog(env)
+			# El cambio de mundo anima la niebla ~1.6 s: volver a ponerla al terminar
+			get_tree().create_timer(1.8).timeout.connect(func():
+				if _underwater:
+					_set_underwater_fog(env))
+		elif has_meta("fog_saved"):
+			var fs: Array = get_meta("fog_saved")
+			env.fog_enabled = fs[0]
+			env.fog_density = fs[1]
+			env.fog_light_color = fs[2]
+			env.fog_light_energy = fs[3]
+			env.fog_sun_scatter = fs[4]
+			env.fog_aerial_perspective = fs[5]
+			env.fog_sky_affect = fs[6]
+			weather.set_season(weather.current_season, true) # luz del sol normal otra vez
+			remove_meta("fog_saved")
+	if on and _bubbles == null:
+		_bubbles = CPUParticles3D.new()
+		_bubbles.amount = 120
+		_bubbles.lifetime = 4.0
+		_bubbles.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+		_bubbles.emission_box_extents = Vector3(30.0, 8.0, 30.0)
+		_bubbles.direction = Vector3.UP
+		_bubbles.spread = 10.0
+		_bubbles.gravity = Vector3(0.0, 1.5, 0.0)
+		_bubbles.initial_velocity_min = 1.0
+		_bubbles.initial_velocity_max = 2.5
+		var bm := SphereMesh.new()
+		bm.radius = 0.12
+		bm.height = 0.24
+		bm.radial_segments = 8
+		bm.rings = 4
+		var bmat := StandardMaterial3D.new()
+		bmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		bmat.albedo_color = Color(0.8, 0.95, 1.0, 0.45)
+		bmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		bm.material = bmat
+		_bubbles.mesh = bm
+		add_child(_bubbles)
+	if _bubbles:
+		_bubbles.emitting = on
+		_bubbles.visible = on
+	_refresh_scenic_island_clearance()
+
+
 func _reset_driving_flags() -> void:
+	if _underwater:
+		_apply_underwater(false)
+	RaceTrackBuilder.wind_mult = 1.0
 	for c in racers:
 		c.lap_race = false
 		c.laps_total = 1
@@ -1204,6 +1317,8 @@ func _reset_driving_flags() -> void:
 		c.speed_scale = 1.0
 		c.drift_grip = 2.2
 		c.race_wind_on = false
+		c.track_grip = 1.0
+		c.gravity = 30.0
 		c.manual_gearbox = false
 
 
@@ -2339,6 +2454,12 @@ func _refresh_scenic_island_clearance() -> void:
 	var safe_fall_y := minf(-8.5, min_y - 9.5)
 	# Agua base de los 3 modos: un poco más abajo del punto donde se reaparece
 	_ocean_y = -48.0 if active_season in ["espacio", "futurista"] else safe_fall_y - 9.0
+	if _underwater:
+		# Superficie del mar por encima de toda la pista
+		var max_y := 0.0
+		for wp in track_manager.all_world_waypoints:
+			max_y = maxf(max_y, wp.y)
+		_ocean_y = max_y + 26.0
 	if is_instance_valid(_scenic_ocean_mesh):
 		_scenic_ocean_mesh.global_position.y = _ocean_y
 	for c in racers:

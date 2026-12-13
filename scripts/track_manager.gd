@@ -459,8 +459,9 @@ func generate_driving_track(layout: String, length_val: int, seed_val: int, seas
 	_pieces_root.add_child(start_piece)
 	placed_pieces.append(start_piece)
 
+	RaceTrackBuilder.theme = season_id
 	_restyle_drive_endpiece(start_piece, 14.0)
-	RaceTrackBuilder.add_gantry(start_piece, Transform3D(Basis.IDENTITY, Vector3(0.0, 0.0, -12.0)), "SALIDA · A", 5.0)
+	RaceTrackBuilder.add_gantry(start_piece, Transform3D(Basis.IDENTITY, Vector3(0.0, 0.0, -12.0)), "INICIO", 5.0)
 	var samples := RaceTrackBuilder.generate_centerline(layout, length_val, rng)
 	if RaceTrackBuilder.custom_widths.size() != samples.size():
 		RaceTrackBuilder.apply_elevation(samples, rng, 3.2 if length_val >= 24 else 2.2)
@@ -485,7 +486,8 @@ func generate_driving_track(layout: String, length_val: int, seed_val: int, seas
 		finish_piece.transform = current_tip
 		_pieces_root.add_child(finish_piece)
 		_restyle_drive_endpiece(finish_piece, 12.0)
-		RaceTrackBuilder.add_gantry(finish_piece, Transform3D(Basis.IDENTITY, Vector3(0.0, 0.0, -6.0)), "🏁 META · B", 5.0)
+		RaceTrackBuilder.add_gantry(finish_piece, Transform3D(Basis.IDENTITY, Vector3(0.0, 0.0, -6.0)), "🏁 META", 5.0)
+		RaceTrackBuilder.add_checker_line(finish_piece, Transform3D(Basis.IDENTITY, Vector3(0.0, 0.0, -5.0)), RaceTrackBuilder.ENTRY_WIDTH, 3.4)
 
 	_rebuild_waypoints()
 	track_updated.emit()
@@ -517,6 +519,7 @@ func _restyle_drive_endpiece(piece: TrackPiece, length: float) -> void:
 
 func build_extreme_climb(theme_id: String, seed_val: int = 0) -> int:
 	# Parkour extremo "Ascenso mortal" (ver ClimbRouteBuilder). Devuelve el número de checkpoints.
+	RaceTrackBuilder.theme = ""
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_val if seed_val != 0 else 91300 + abs(theme_id.hash() % 997)
 	clear_all()

@@ -102,6 +102,7 @@ var ai_lane_scales: PackedFloat32Array = PackedFloat32Array() # por waypoint; va
 var ai_jump_points: Array[Vector3] = [] # rampas de salto de Carrera: llegar a fondo
 var race_wind_on: bool = false # Carrera: saltos con viento cruzado (RaceTrackBuilder.wind_zones)
 var speed_scale: float = 1.0 # Carrera: más velocidad punta
+var track_grip: float = 1.0 # agarre de la pista según el mundo (hielo < 1)
 var drift_grip: float = 2.2 # agarre lateral mientras derrapas (más bajo = derrapes más largos)
 var _speed_lines: CPUParticles3D = null
 var _drift_tight: float = 0.5 # 0 = derrape abierto (suelta la dirección), 1 = cerrado a fondo
@@ -745,13 +746,13 @@ func _physics_process(delta: float) -> void:
 			else:
 				fwd_speed = move_toward(fwd_speed, reverse_max_speed * throttle, acceleration * 0.75 * delta)
 		else:
-			var drag := coast_drag * (0.35 if is_on_ice else 1.0)
+			var drag := coast_drag * (0.35 if is_on_ice else 1.0) * lerpf(0.45, 1.0, clampf(track_grip, 0.0, 1.0))
 			fwd_speed = move_toward(fwd_speed, 0.0, drag * delta)
 
 		if boost_timer > 0.0 and fwd_speed < boost_max_speed * speed_scale * 0.92:
 			fwd_speed = move_toward(fwd_speed, boost_max_speed * speed_scale, acceleration * 1.15 * delta)
 
-		var grip := 10.5 * weather_grip_mult
+		var grip := 10.5 * weather_grip_mult * track_grip
 		if _knockback_timer > 0.0:
 			grip = 1.8
 		elif is_on_ice:
@@ -760,7 +761,7 @@ func _physics_process(delta: float) -> void:
 			# Cerrar el derrape (girar hacia la curva) agarra más y la trayectoria se cierra (U);
 			# abrirlo agarra menos y el carro desliza largo
 			var dg := lerpf(drift_grip, 3.6, clampf((_drift_tight - 0.35) / 0.65, 0.0, 1.0))
-			grip = lerpf(grip, dg * weather_grip_mult, _drift_blend)
+			grip = lerpf(grip, dg * weather_grip_mult * sqrt(track_grip), _drift_blend)
 		var spd_before := Vector2(fwd_speed, lat_speed).length()
 		lat_speed = lerpf(lat_speed, 0.0, clampf(grip * delta, 0.0, 1.0))
 		if _drift_blend > 0.0 and fwd_speed > 0.0 and _knockback_timer <= 0.0:
@@ -1118,7 +1119,7 @@ func _ai_corner_speed_limit() -> float:
 	var n := ai_waypoints.size()
 	var dist := 0.0
 	var prev := global_position
-	var grip := 10.5 + 3.0 * ai_skill
+	var grip := (10.5 + 3.0 * ai_skill) * track_grip
 	for j in range(ai_waypoint_idx, mini(ai_waypoint_idx + 10, n - 2)):
 		var a := ai_waypoints[j]
 		var b := ai_waypoints[j + 1]
