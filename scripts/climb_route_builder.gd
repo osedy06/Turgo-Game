@@ -696,6 +696,29 @@ static func _attach_branch(cp_piece: TrackPiece, br: Dictionary, theme_id: Strin
 	cp_piece.set_meta("branch_paths", (cp_piece.get_meta("branch_paths", []) as Array) + [bs])
 
 
+const GRID_KEYS := ["grid_yellow", "grid_blue", "grid_white", "grid_pink", "grid_green"]
+
+
+static func _grid_mat(base: Color, line: Color) -> StandardMaterial3D:
+	# Rejilla: cuadros de ~2 m con líneas brillantes (mapeo triplanar en el mundo)
+	var img := Image.create(64, 64, false, Image.FORMAT_RGB8)
+	for x in range(64):
+		for y in range(64):
+			img.set_pixel(x, y, line if (x < 4 or y < 4) else base)
+	img.generate_mipmaps()
+	var m := StandardMaterial3D.new()
+	m.albedo_texture = ImageTexture.create_from_image(img)
+	m.uv1_triplanar = true
+	m.uv1_world_triplanar = true
+	m.uv1_scale = Vector3(0.5, 0.5, 0.5)
+	m.roughness = 0.55
+	m.emission_enabled = true
+	m.emission_texture = m.albedo_texture
+	m.emission = Color(1, 1, 1)
+	m.emission_energy_multiplier = 0.25
+	return m
+
+
 static func _stripe_mat(a: Color, b: Color, tile: float) -> StandardMaterial3D:
 	# Franjas diagonales con mapeo triplanar en el mundo (no depende de las UV)
 	var img := Image.create(32, 32, false, Image.FORMAT_RGB8)
@@ -748,6 +771,16 @@ static func _mat(key: String) -> StandardMaterial3D:
 			m = TrackPiece._make_mat(Color("#facc15"), 0.5, 0.1)
 		"plank":
 			m = TrackPiece._make_mat(Color("#b45309"), 0.8, 0.0)
+		"grid_yellow":
+			m = _grid_mat(Color("#3f3a12"), Color("#facc15"))
+		"grid_blue":
+			m = _grid_mat(Color("#0b1640"), Color("#3b82f6"))
+		"grid_pink":
+			m = _grid_mat(Color("#3a0b2e"), Color("#ec4899"))
+		"grid_green":
+			m = _grid_mat(Color("#0c3320"), Color("#22c55e"))
+		"grid_white":
+			m = _grid_mat(Color("#cbd5e1"), Color("#475569"))
 		"lift":
 			# Rejilla del ventilador: cian brillante
 			m = _stripe_mat(Color("#0e7490"), Color("#22d3ee"), 0.6)
@@ -791,8 +824,11 @@ static func _build_piece_mesh(p: TrackPiece, samples: PackedVector3Array, kinds:
 			key = "pad"
 		elif kinds[i] == Kind.PLANK:
 			key = "plank"
-		elif widths[i] < 4.8:
+		elif kinds[i] == Kind.BEAM:
 			key = "beam"
+		elif widths[i] < 4.8:
+			# Carretera angosta de rejilla de colores: cambia de color por tramos
+			key = GRID_KEYS[(i / 70) % GRID_KEYS.size()]
 		if not decks.has(key):
 			var st := SurfaceTool.new()
 			st.begin(Mesh.PRIMITIVE_TRIANGLES)
@@ -884,8 +920,8 @@ static func _build_piece_mesh(p: TrackPiece, samples: PackedVector3Array, kinds:
 # o bajan (bajadas, caídas), unidos por plataformas de esquina (90° o vuelta en U) dentro
 # de una huella chica: la ruta se apila hacia arriba. Muchos tramos tienen un segundo
 # carril al lado (saltos o vigas) que llega a la misma esquina.
-const T_HALF := 40.0 # cada torre del campo de obra ocupa como máximo un cuadrado de 80 m
-const FIELD_HALF := 170.0 # el campo entero (varias torres unidas por vigas) cabe en 340 m
+const T_HALF := 46.0 # cada torre del campo ocupa como máximo un cuadrado de 92 m
+const FIELD_HALF := 240.0 # el campo entero (varias torres unidas) cabe en 480 m
 const T_PAD_W := 11.5 # plataformas chicas: hay que frenar y girar con precisión
 const T_LANE_W := 4.6
 const T_ALT_OFF := 6.0
@@ -926,9 +962,9 @@ static func generate_tower(rng: RandomNumberGenerator, difficulty: int) -> Dicti
 	var hub_max := Vector2(0.0, -START_LEN)
 	var hub_y0 := 0.0
 	var hub_corners := 0
-	var hub_goal := rng.randi_range(4, 6)
+	var hub_goal := rng.randi_range(5, 8)
 	var hubs: Array = []
-	while (w["samples"] as PackedVector3Array)[(w["samples"] as PackedVector3Array).size() - 1].y < target_h and iters < 2500:
+	while (w["samples"] as PackedVector3Array)[(w["samples"] as PackedVector3Array).size() - 1].y < target_h and iters < 6000:
 		iters += 1
 		if stall >= 24:
 			if history.is_empty():
@@ -956,17 +992,16 @@ static func generate_tower(rng: RandomNumberGenerator, difficulty: int) -> Dicti
 		var trial := w.duplicate(true)
 		var from := (trial["samples"] as PackedVector3Array).size()
 		var m := rng.randi_range(12, 18)
-		var types := ["rampa", "salto", "escalon", "viga", "tablones", "viga_curva", "salto", "viga"]
+		# Todo se sube manejando (Edu: estilo carreras de parkour personalizadas, sin elevadores)
+		var types := ["rampa", "salto", "escalon", "viga", "tablones", "viga_curva", "salto", "viga",
+			"empinada", "escalera", "espiral", "salto_arriba", "empinada", "escalera", "espiral"]
 		var cur_y: float = (trial["samples"] as PackedVector3Array)[from - 1].y
-		if cur_y > 12.0:
-			types.append("bajada")
+		if cur_y > 12.0 and rng.randf() < 0.35:
 			types.append("caida")
 		if d >= 2:
 			types.append("salto")
 			types.append("escalon")
 		var t: String = types[rng.randi_range(0, types.size() - 1)]
-		if last_type != "elevador" and rng.randf() < 0.62:
-			t = "elevador"
 		if hub_corners >= hub_goal and last_type != "travesia":
 			t = "travesia"
 		if t == last_type:
@@ -986,7 +1021,7 @@ static func generate_tower(rng: RandomNumberGenerator, difficulty: int) -> Dicti
 			side = -spin
 		_tw_seg_run(trial, 2, Kind.CHECKPOINT, T_PAD_W, 0.0)
 		_tw_arc(trial, T_CORNER_R, ang, side, Kind.CHECKPOINT, T_PAD_W)
-		_tw_seg_run(trial, 2, Kind.CHECKPOINT, T_PAD_W, 0.0)
+		_tw_seg_run(trial, 4, Kind.CHECKPOINT, T_PAD_W, 0.0) # salida recta para alinearse
 		# Validar: dentro de la huella y sin chocar con pisos anteriores
 		var ok := true
 		var ss: PackedVector3Array = trial["samples"]
@@ -1101,7 +1136,7 @@ static func generate_tower(rng: RandomNumberGenerator, difficulty: int) -> Dicti
 				hub_max = Vector2(maxf(hub_max.x, ss[i].x), maxf(hub_max.y, ss[i].z))
 			hub_y0 = pe2.y
 			hub_corners = 0
-			hub_goal = rng.randi_range(4, 6)
+			hub_goal = rng.randi_range(5, 8)
 		else:
 			for i in range(from, ss.size()):
 				hub_min = Vector2(minf(hub_min.x, ss[i].x), minf(hub_min.y, ss[i].z))
@@ -1186,7 +1221,7 @@ static func _tw_run(w: Dictionary, rng: RandomNumberGenerator, t: String, m: int
 	var lw := T_LANE_W - 0.15 * float(d)
 	match t:
 		"rampa":
-			_tw_seg_run(w, m, Kind.RAMP, lw, rng.randf_range(0.15, 0.2 + 0.008 * float(d)))
+			_tw_seg_run(w, m, Kind.RAMP, lw, rng.randf_range(0.19, 0.23 + 0.006 * float(d)))
 		"salto":
 			_tw_seg_run(w, 6, Kind.FLAT, lw + 0.8, 0.04)
 			_tw_seg_run(w, 2, Kind.KICK, lw + 0.8, KICK_GRADE)
@@ -1201,8 +1236,8 @@ static func _tw_run(w: Dictionary, rng: RandomNumberGenerator, t: String, m: int
 			(w["hops"] as Array).append((w["kinds"] as PackedInt32Array).size())
 			_tw_seg_run(w, maxi(3, m - 7), Kind.RAMP, lw, 0.12)
 		"viga":
-			_tw_seg_run(w, 3, Kind.RAMP, lw, 0.06) # entrada corta para alinearse
-			_tw_seg_run(w, m - 3, Kind.BEAM, 3.1 - 0.05 * float(d), 0.11)
+			_tw_seg_run(w, 5, Kind.RAMP, lw, 0.06) # entrada para alinearse después de la esquina
+			_tw_seg_run(w, m - 5, Kind.BEAM, 3.2 - 0.05 * float(d), 0.12)
 		"viga_curva":
 			# Viga angosta que dobla: hay que girar sin salirse
 			var bw := 3.3 - 0.05 * float(d)
@@ -1231,15 +1266,43 @@ static func _tw_run(w: Dictionary, rng: RandomNumberGenerator, t: String, m: int
 			_tw_seg_run(w, maxi(2, m - 15), Kind.RAMP, lw, 0.1)
 		"travesia":
 			# Viga I angosta entre dos torres, con un salto en medio
-			var bw := 2.9 - 0.05 * float(d)
-			_tw_seg_run(w, 3, Kind.RAMP, lw, 0.05)
+			var bw := 3.2 - 0.05 * float(d)
+			_tw_seg_run(w, 5, Kind.RAMP, lw, 0.05) # entrada para alinearse después de la esquina
 			_tw_seg_run(w, 9, Kind.BEAM, bw, 0.05)
-			_tw_seg_run(w, 4, Kind.FLAT, lw + 0.8, 0.03)
-			_tw_seg_run(w, 2, Kind.KICK, lw + 0.8, KICK_GRADE)
+			# Pista de impulso (después de la viga hay que volver a tomar velocidad)
+			_tw_seg_run(w, 8, Kind.FLAT, lw + 1.0, 0.02)
+			_tw_seg_run(w, 2, Kind.KICK, lw + 1.0, KICK_GRADE)
 			_tw_push(w, Kind.GAP, 0.0, 0.0)
 			_tw_push(w, Kind.GAP, 0.0, -LAND_DROP)
-			_tw_seg_run(w, 4, Kind.LAND, lw + 0.3, 0.0)
+			_tw_seg_run(w, 5, Kind.LAND, lw + 1.0, 0.0)
 			_tw_seg_run(w, 8, Kind.BEAM, bw, 0.05)
+		"empinada":
+			# Rampa muy inclinada sobre contenedores: hay que llegar con velocidad
+			_tw_seg_run(w, 5, Kind.RAMP, lw, 0.12)
+			_tw_seg_run(w, m - 5, Kind.RAMP, lw, rng.randf_range(0.22, 0.24 + 0.004 * float(d)))
+		"escalera":
+			# Escalones de contenedor: cada uno se pasa con el mini-salto
+			_tw_seg_run(w, 4, Kind.RAMP, lw, 0.12)
+			var steps := 2 + mini(1, d / 3)
+			for _q in range(steps):
+				_tw_push(w, Kind.STEPGAP, 0.0, STEP_RISE)
+				(w["hops"] as Array).append((w["kinds"] as PackedInt32Array).size())
+				# 34 m entre escalones: a toda velocidad el mini-salto vuela ~25 m
+				_tw_seg_run(w, 17, Kind.RAMP, lw, 0.08)
+		"espiral":
+			# Espiral subiendo pegada a la torre
+			var sd2 := 1.0 if rng.randf() < 0.5 else -1.0
+			_tw_seg_run(w, 2, Kind.RAMP, lw, 0.14)
+			_tw_arc_grade(w, rng.randf_range(14.0, 18.0), rng.randf_range(200.0, 290.0), sd2, Kind.RAMP, lw + 0.6, 0.2)
+			_tw_seg_run(w, 2, Kind.RAMP, lw, 0.12)
+		"salto_arriba":
+			# Trampolín a una plataforma más alta (aterriza por encima de donde despegó)
+			_tw_seg_run(w, 7, Kind.RAMP, lw + 0.8, 0.14)
+			_tw_seg_run(w, 2, Kind.KICK, lw + 0.8, KICK_GRADE)
+			_tw_push(w, Kind.GAP, 0.0, 0.0)
+			_tw_push(w, Kind.GAP, 0.0, -0.2)
+			_tw_seg_run(w, 4, Kind.LAND, lw + 0.6, 0.0)
+			_tw_seg_run(w, maxi(2, m - 15), Kind.RAMP, lw, 0.18)
 		"caida":
 			_tw_seg_run(w, 6, Kind.RAMP, lw, 0.18)
 			_tw_push(w, Kind.DROPGAP, 0.0, -2.4)
