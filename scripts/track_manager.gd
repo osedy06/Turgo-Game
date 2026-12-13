@@ -503,6 +503,12 @@ func build_extreme_climb(theme_id: String, seed_val: int = 0) -> int:
 
 	var route := ClimbRouteBuilder.generate(rng, ClimbRouteBuilder.difficulty_for_theme(theme_id))
 	tower_scenery = bool(route.get("tower", false))
+	if tower_scenery:
+		var decor := ClimbRouteBuilder.build_tower_decor(route, rng)
+		var holder := Node3D.new()
+		holder.name = "TowerDecorHolder"
+		holder.add_child(decor)
+		_pieces_root.add_child(holder)
 	var cp_total := 0
 	for seg in ClimbRouteBuilder.build_pieces(route, theme_id):
 		_pieces_root.add_child(seg)

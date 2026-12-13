@@ -659,15 +659,42 @@ static func _attach_branch(cp_piece: TrackPiece, br: Dictionary, theme_id: Strin
 	cp_piece.set_meta("branch_paths", (cp_piece.get_meta("branch_paths", []) as Array) + [bs])
 
 
+static func _stripe_mat(a: Color, b: Color, tile: float) -> StandardMaterial3D:
+	# Franjas diagonales con mapeo triplanar en el mundo (no depende de las UV)
+	var img := Image.create(32, 32, false, Image.FORMAT_RGB8)
+	for x in range(32):
+		for y in range(32):
+			img.set_pixel(x, y, a if ((x + y) / 8) % 2 == 0 else b)
+	img.generate_mipmaps()
+	var m := StandardMaterial3D.new()
+	m.albedo_texture = ImageTexture.create_from_image(img)
+	m.uv1_triplanar = true
+	m.uv1_world_triplanar = true
+	m.uv1_scale = Vector3(tile, tile, tile)
+	m.roughness = 0.7
+	return m
+
+
 static func _mat(key: String) -> StandardMaterial3D:
 	if _mats.has(key):
 		return _mats[key]
 	var m: StandardMaterial3D
 	match key:
 		"kick":
-			m = TrackPiece._make_mat(Color("#f59e0b"), 0.5, 0.1, Color("#f59e0b"), 0.35)
+			m = _stripe_mat(Color("#facc15"), Color("#111827"), 0.5)
+			m.emission_enabled = true
+			m.emission = Color("#f59e0b")
+			m.emission_energy_multiplier = 0.2
 		"pad":
-			m = TrackPiece._make_mat(Color("#334155"), 0.8, 0.05)
+			# Plataformas naranja con franjas diagonales (estilo obra/acrobacias)
+			m = _stripe_mat(Color("#f97316"), Color("#fbbf24"), 0.2)
+		"deck":
+			m = TrackPiece._make_mat(Color("#78716c"), 0.95, 0.0)
+		"beam":
+			# Viga de acero oxidado
+			m = TrackPiece._make_mat(Color("#8a3b12"), 0.55, 0.55)
+		"hazard":
+			m = _stripe_mat(Color("#facc15"), Color("#111827"), 0.5)
 		"edge_safe":
 			m = VisualProps.make_emissive_mat(Color("#22d3ee"), 1.8, 0.3)
 		"edge_red":
@@ -679,9 +706,9 @@ static func _mat(key: String) -> StandardMaterial3D:
 		"support":
 			m = TrackPiece._make_mat(Color("#475569"), 0.9, 0.05)
 		"side_red":
-			m = TrackPiece._make_mat(Color("#dc2626"), 0.45, 0.1)
+			m = TrackPiece._make_mat(Color("#111827"), 0.6, 0.1)
 		"side_white":
-			m = TrackPiece._make_mat(Color("#f1f5f9"), 0.45, 0.1)
+			m = TrackPiece._make_mat(Color("#facc15"), 0.5, 0.1)
 		"plank":
 			m = TrackPiece._make_mat(Color("#b45309"), 0.8, 0.0)
 		_:
@@ -712,13 +739,15 @@ static func _build_piece_mesh(p: TrackPiece, samples: PackedVector3Array, kinds:
 		var l1 := c1 - lr1 * w1
 		var rr0 := c0 + lr0 * w0
 		var rr1 := c1 + lr1 * w1
-		var key := "road"
+		var key := "deck" if not pillars else "road"
 		if kinds[i] == Kind.KICK:
 			key = "kick"
 		elif kinds[i] == Kind.CHECKPOINT or kinds[i] == Kind.SUMMIT:
 			key = "pad"
 		elif kinds[i] == Kind.PLANK:
 			key = "plank"
+		elif widths[i] < 4.8:
+			key = "beam"
 		if not decks.has(key):
 			var st := SurfaceTool.new()
 			st.begin(Mesh.PRIMITIVE_TRIANGLES)
@@ -1047,3 +1076,149 @@ static func _tw_alt_lane(rng: RandomNumberGenerator, ss: PackedVector3Array, a: 
 	br["style"] = style
 	br["side"] = side
 	return br
+
+
+# ---------------------------------------------------------------------------
+# DECORADO DE LA TORRE (sin colisión): andamios bajo las plataformas, columnas de
+# contenedores y una grúa torre. Nada se cruza con la ruta: todo se coloca donde la
+# columna vertical está libre hasta el agua.
+const DECOR_BASE_Y := -30.0
+const CONTAINER_COLORS: Array[Color] = [Color("#dc2626"), Color("#2563eb"), Color("#16a34a"), Color("#f97316"), Color("#0d9488"), Color("#ca8a04"), Color("#7c3aed"), Color("#e5e7eb")]
+
+
+static func build_tower_decor(route: Dictionary, rng: RandomNumberGenerator) -> Node3D:
+	var root := Node3D.new()
+	root.name = "TowerDecor"
+	var pts: Array[Vector3] = []
+	var samples: PackedVector3Array = route["samples"]
+	var kinds: PackedInt32Array = route["kinds"]
+	for q in range(samples.size()):
+		pts.append(samples[q])
+	for br in route.get("branches", []):
+		for bq in (br["samples"] as PackedVector3Array):
+			pts.append(bq)
+	var bmin := Vector3(INF, INF, INF)
+	var bmax := Vector3(-INF, -INF, -INF)
+	for q in pts:
+		bmin = bmin.min(q)
+		bmax = bmax.max(q)
+	var steel: Array = [] # [Transform3D, Color]
+	var boxes: Array = []
+
+	# 1. Andamios bajo las plataformas naranja (cada ~12 m de plataforma)
+	var last_sc := -99
+	for i in range(samples.size()):
+		if kinds[i] != Kind.CHECKPOINT or i - last_sc < 6:
+			continue
+		var c := samples[i]
+		if _lowest_clear(pts, c, 6.0, c.y - 1.5) > -INF:
+			continue
+		last_sc = i
+		_scaffold(steel, c + Vector3(0.0, -TrackPiece.ROAD_THICKNESS, 0.0), DECOR_BASE_Y, Color("#cbd5e1"))
+
+	# 2. Columnas de contenedores donde la vertical está libre
+	var stacks := 0
+	var cand: Array[Vector3] = []
+	var x := bmin.x - 14.0
+	while x <= bmax.x + 14.0:
+		var z := bmin.z - 14.0
+		while z <= bmax.z + 14.0:
+			cand.append(Vector3(x + rng.randf_range(-3.0, 3.0), 0.0, z + rng.randf_range(-3.0, 3.0)))
+			z += 15.0
+		x += 15.0
+	for k in range(cand.size() - 1, 0, -1):
+		var j := rng.randi_range(0, k)
+		var t := cand[k]
+		cand[k] = cand[j]
+		cand[j] = t
+	for cpos in cand:
+		if stacks >= 9:
+			break
+		var top := bmax.y * rng.randf_range(0.45, 0.9)
+		for q in pts:
+			if Vector2(q.x - cpos.x, q.z - cpos.z).length() < 11.0:
+				top = minf(top, q.y - 4.0)
+		if top < -4.0:
+			continue
+		stacks += 1
+		var yaw := rng.randf_range(0.0, PI)
+		var bas := Basis(Vector3.UP, yaw)
+		var y := DECOR_BASE_Y
+		var lvl := 0
+		while y + 2.6 <= top:
+			for sx in [-1.25, 1.25]:
+				var col: Color = CONTAINER_COLORS[rng.randi_range(0, CONTAINER_COLORS.size() - 1)]
+				var b2 := bas if lvl % 2 == 0 else Basis(Vector3.UP, yaw + PI * 0.5)
+				boxes.append([Transform3D(b2 * Basis.from_scale(Vector3(2.45, 2.55, 6.0)), cpos + b2 * Vector3(sx, 0.0, 0.0) + Vector3(0.0, y + 1.3, 0.0)), col])
+			y += 2.6
+			lvl += 1
+
+	# 3. Grúa torre amarilla al lado de la torre
+	var mast := Vector3(bmax.x + 14.0, 0.0, bmin.z - 14.0)
+	var mast_top := bmax.y + 16.0
+	_scaffold(steel, Vector3(mast.x, mast_top, mast.z), DECOR_BASE_Y, Color("#facc15"), 2.4)
+	var to_c := (Vector3((bmin.x + bmax.x) * 0.5, 0.0, (bmin.z + bmax.z) * 0.5) - mast)
+	to_c.y = 0.0
+	var dir := to_c.normalized()
+	var jl := to_c.length() * 0.8
+	var jib_a := Vector3(mast.x, mast_top + 1.0, mast.z) - dir * 12.0
+	var jib_b := Vector3(mast.x, mast_top + 1.0, mast.z) + dir * jl
+	steel.append([RaceTrackBuilder._beam_xf(jib_a, jib_b, 1.6), Color("#facc15")])
+	steel.append([Transform3D(Basis.from_scale(Vector3(3.0, 2.5, 3.0)), jib_a + Vector3(0.0, -1.6, 0.0) + dir * 1.5), Color("#6b7280")])
+	steel.append([Transform3D(Basis.from_scale(Vector3(2.6, 2.4, 2.6)), Vector3(mast.x, mast_top - 1.2, mast.z)), Color("#f1f5f9")])
+	steel.append([RaceTrackBuilder._beam_xf(Vector3(mast.x, mast_top + 7.0, mast.z), jib_b, 0.2), Color("#e5e7eb")])
+	steel.append([RaceTrackBuilder._beam_xf(Vector3(mast.x, mast_top + 7.0, mast.z), jib_a, 0.2), Color("#e5e7eb")])
+	steel.append([Transform3D(Basis.from_scale(Vector3(0.8, 7.0, 0.8)), Vector3(mast.x, mast_top + 3.5, mast.z)), Color("#facc15")])
+
+	for pair in [[steel, 0.45, 0.55], [boxes, 0.7, 0.2]]:
+		var list: Array = pair[0]
+		if list.is_empty():
+			continue
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.use_colors = true
+		mm.mesh = BoxMesh.new()
+		mm.instance_count = list.size()
+		for q in range(list.size()):
+			mm.set_instance_transform(q, list[q][0])
+			mm.set_instance_color(q, list[q][1])
+		var mat := StandardMaterial3D.new()
+		mat.vertex_color_use_as_albedo = true
+		mat.roughness = float(pair[1])
+		mat.metallic = float(pair[2])
+		var mmi := MultiMeshInstance3D.new()
+		mmi.multimesh = mm
+		mmi.material_override = mat
+		root.add_child(mmi)
+	return root
+
+
+static func _lowest_clear(pts: Array[Vector3], c: Vector3, r: float, below_y: float) -> float:
+	# Devuelve la y más alta de un punto de la ruta debajo de c (dentro de r), o -INF si no hay
+	var best := -INF
+	for q in pts:
+		if q.y < below_y and Vector2(q.x - c.x, q.z - c.z).length() < r:
+			best = maxf(best, q.y)
+	return best
+
+
+static func _scaffold(list: Array, top: Vector3, bottom_y: float, col: Color, half: float = 1.8) -> void:
+	# Torre de andamio: 4 postes, anillos cada 3 m y diagonales alternadas
+	var h := top.y - bottom_y
+	if h < 2.0:
+		return
+	var corners := [Vector3(-half, 0, -half), Vector3(half, 0, -half), Vector3(half, 0, half), Vector3(-half, 0, half)]
+	for cc in corners:
+		list.append([Transform3D(Basis.from_scale(Vector3(0.22, h, 0.22)), Vector3(top.x, bottom_y + h * 0.5, top.z) + cc), col])
+	var y := top.y - 0.4
+	var lvl := 0
+	while y > maxf(bottom_y, -16.0):
+		for k in range(4):
+			var a: Vector3 = Vector3(top.x, y, top.z) + corners[k]
+			var b: Vector3 = Vector3(top.x, y, top.z) + corners[(k + 1) % 4]
+			list.append([RaceTrackBuilder._beam_xf(a, b, 0.14), col])
+			if y - 3.0 > bottom_y:
+				var lo := Vector3(0.0, -3.0, 0.0)
+				list.append([RaceTrackBuilder._beam_xf(a if lvl % 2 == 0 else b, (b if lvl % 2 == 0 else a) + lo, 0.1), col])
+		y -= 3.0
+		lvl += 1
