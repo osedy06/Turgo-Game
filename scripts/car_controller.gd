@@ -100,6 +100,10 @@ var ai_mode: String = "race" # "race" or "parking"
 var ai_waypoints: Array[Vector3] = []
 var ai_lane_scales: PackedFloat32Array = PackedFloat32Array() # por waypoint; vacío = sin límite
 var ai_jump_points: Array[Vector3] = [] # rampas de salto de Carrera: llegar a fondo
+var race_wind_on: bool = false # Carrera: saltos con viento cruzado (RaceTrackBuilder.wind_zones)
+var speed_scale: float = 1.0 # Carrera: más velocidad punta
+var drift_grip: float = 2.7 # agarre lateral mientras derrapas (más bajo = derrapes más largos)
+var _speed_lines: CPUParticles3D = null
 var ai_hop_points: Array[Vector3] = [] # escalones: el bot usa el mini-salto al llegar
 var ai_waypoint_idx: int = 0
 var ai_parking_arena: ParkingArena = null
@@ -126,6 +130,7 @@ var _knockback_timer: float = 0.0
 var _car_bump_cooldown: float = 0.0
 var _last_ramp_vy: float = 0.0
 var _was_on_ramp: bool = false
+var _ramp_latch: float = 0.0
 var _steer_input: float = 0.0
 var _brake_active: bool = false
 var _net_target_pos: Vector3 = Vector3.ZERO
@@ -280,7 +285,7 @@ func _input_prefix() -> String:
 
 
 func gear_top_speed(g: int) -> float:
-	var top := boost_max_speed if boost_timer > 0.0 else max_speed
+	var top := (boost_max_speed if boost_timer > 0.0 else max_speed) * speed_scale
 	return GEAR_TOPS[clampi(g, 1, GEAR_TOPS.size()) - 1] * top * 1.02
 
 
@@ -703,7 +708,7 @@ func _physics_process(delta: float) -> void:
 		lat_speed = horiz_vel.dot(right)
 
 	var skill_cap := ai_skill * ai_rubber if control_type == ControlType.BOT else 1.0
-	var active_max := (boost_max_speed if boost_timer > 0.0 else max_speed) * skill_cap
+	var active_max := (boost_max_speed if boost_timer > 0.0 else max_speed) * skill_cap * speed_scale
 	throttle_input = throttle
 	var trans_mult := _update_transmission(delta, fwd_speed, throttle)
 	if on_runoff and on_floor:
@@ -730,8 +735,8 @@ func _physics_process(delta: float) -> void:
 			var drag := coast_drag * (0.35 if is_on_ice else 1.0)
 			fwd_speed = move_toward(fwd_speed, 0.0, drag * delta)
 
-		if boost_timer > 0.0 and fwd_speed < boost_max_speed * 0.92:
-			fwd_speed = move_toward(fwd_speed, boost_max_speed, acceleration * 1.15 * delta)
+		if boost_timer > 0.0 and fwd_speed < boost_max_speed * speed_scale * 0.92:
+			fwd_speed = move_toward(fwd_speed, boost_max_speed * speed_scale, acceleration * 1.15 * delta)
 
 		var grip := 10.5 * weather_grip_mult
 		if _knockback_timer > 0.0:
@@ -739,7 +744,7 @@ func _physics_process(delta: float) -> void:
 		elif is_on_ice:
 			grip = clampf(1.25 * ice_grip_mult, 0.9, 9.2)
 		elif is_drifting:
-			grip = 2.7 * weather_grip_mult
+			grip = drift_grip * weather_grip_mult
 		lat_speed = lerpf(lat_speed, 0.0, clampf(grip * delta, 0.0, 1.0))
 
 		# Skill-based ramp launch calibrated strictly for real front jump ramps (>=16°), never banked curves or wallrides!
@@ -750,12 +755,15 @@ func _physics_process(delta: float) -> void:
 			if slope_fwd.y > 0.28 and absf(local_fn.x) < 0.24:
 				_was_on_ramp = true
 				_last_ramp_vy = slope_fwd.y * fwd_speed * 1.25
-			else:
+				_ramp_latch = 0.12
+			elif _ramp_latch <= 0.0:
 				_was_on_ramp = false
 				_last_ramp_vy = 0.0
-		else:
+		elif _ramp_latch <= 0.0:
 			_was_on_ramp = false
 			_last_ramp_vy = 0.0
+		# El borde de la rampa puede leerse plano un instante a alta velocidad: el despegue se mantiene
+		_ramp_latch = maxf(0.0, _ramp_latch - delta)
 	else:
 		fwd_speed = move_toward(fwd_speed, 0.0, 1.5 * delta)
 		lat_speed = move_toward(lat_speed, 0.0, 1.0 * delta)
@@ -770,8 +778,14 @@ func _physics_process(delta: float) -> void:
 		var move_factor := clampf(absf(fwd_speed) / 6.0, 0.0, 1.0) if on_floor else 1.0
 		var wind_air_mult := 0.65 if on_floor else 1.15
 		new_horiz += (weather_wind_force / maxf(0.8, knockback_resist)) * wind_air_mult * move_factor * delta
+	if race_wind_on and not RaceTrackBuilder.wind_zones.is_empty():
+		# Viento cruzado de los saltos: en el aire empuja de lado; en el suelo solo un poco
+		var zw := RaceTrackBuilder.wind_at(global_position)
+		if zw != Vector3.ZERO:
+			new_horiz += zw * (1.0 if not on_floor else 0.25) * delta
 	velocity.x = new_horiz.x
 	velocity.z = new_horiz.z
+	_update_speed_lines()
 
 	if not on_floor:
 		velocity.y -= gravity * delta
@@ -906,6 +920,18 @@ func _compute_bot_inputs(delta: float) -> Vector3:
 			if ai_waypoint_idx < ai_lane_scales.size():
 				lane_scale = minf(ai_lane_scales[ai_waypoint_idx], ai_lane_scales[look_idx] if look_idx < ai_lane_scales.size() else 1.0)
 			target_pos += seg_right * (ai_lane_offset * 0.75 * lane_scale)
+		# Viento cruzado: apuntar contra el viento antes del salto (lo que se espera que empuje)
+		if race_wind_on:
+			for z in RaceTrackBuilder.wind_zones:
+				var za: Vector3 = z["a"]
+				var zb: Vector3 = z["b"]
+				var to_a := Vector2(za.x - global_position.x, za.z - global_position.z)
+				var gap_l := Vector2(zb.x - za.x, zb.z - za.z).length()
+				if to_a.length() < 55.0 and absf(za.y - global_position.y) < 8.0 or (Vector2(zb.x - global_position.x, zb.z - global_position.z).length() < gap_l + 2.0 and absf(za.y - global_position.y) < 8.0):
+					var tair := (gap_l + 6.0) / maxf(10.0, speed)
+					var drift_m := 0.5 * float(z["f"]) * RaceTrackBuilder.wind_gust(z) * tair * tair
+					target_pos -= (z["dir"] as Vector3) * clampf(drift_m, 0.0, 2.4)
+					break
 
 	elif ai_mode == "parking" and is_instance_valid(ai_parking_arena) and ai_parking_arena.own_spots:
 		var nxt := ai_parking_arena.get_next_spot_for(self)
@@ -1344,3 +1370,36 @@ func _setup_drift_particles() -> void:
 	smesh.material = smat
 	_turbo_sparks.mesh = smesh
 	add_child(_turbo_sparks)
+
+
+func _update_speed_lines() -> void:
+	# Estelas de velocidad alrededor del carro del jugador cuando va muy rápido
+	if not is_human():
+		return
+	if _speed_lines == null:
+		_speed_lines = CPUParticles3D.new()
+		_speed_lines.amount = 40
+		_speed_lines.lifetime = 0.45
+		_speed_lines.local_coords = false
+		_speed_lines.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+		_speed_lines.emission_box_extents = Vector3(4.5, 2.0, 3.0)
+		_speed_lines.direction = Vector3(0.0, 0.0, 1.0)
+		_speed_lines.spread = 0.0
+		_speed_lines.gravity = Vector3.ZERO
+		_speed_lines.initial_velocity_min = 2.0
+		_speed_lines.initial_velocity_max = 4.0
+		_speed_lines.particle_flag_align_y = true
+		var m := BoxMesh.new()
+		m.size = Vector3(0.03, 2.2, 0.03)
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.albedo_color = Color(1.0, 1.0, 1.0, 0.35)
+		m.material = mat
+		_speed_lines.mesh = m
+		_speed_lines.position = Vector3(0.0, 1.2, -9.0)
+		_speed_lines.emitting = false
+		add_child(_speed_lines)
+	var top := max_speed * speed_scale
+	var v := Vector2(velocity.x, velocity.z).length()
+	_speed_lines.emitting = controls_enabled and v > top * 0.78

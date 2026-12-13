@@ -1170,7 +1170,9 @@ func _start_driving_race(cfg: Dictionary) -> void:
 		c.laps_total = laps
 		c.lap = 0
 		# Aceleración más progresiva: aquí gana quien maneja mejor, no quien acelera más.
-		c.accel_scale = 0.42
+		c.accel_scale = 0.55
+		c.speed_scale = 1.15 # más velocidad punta: las L y los saltos se sienten
+		c.drift_grip = 2.1 # derrapes más largos
 		c.manual_gearbox = manual and c.is_human()
 	var lay_txt := "CIRCUITO · %d VUELTA(S)" % laps if layout == "circuit" else "TRAMO A → B"
 	hud.show_toast("🏁 %s · Caja %s · Semilla #%d" % [lay_txt, "MANUAL (E/Q)" if manual else "AUTOMÁTICA", current_random_seed], weather.get_season_accent_color())
@@ -1182,6 +1184,9 @@ func _reset_driving_flags() -> void:
 		c.lap_race = false
 		c.laps_total = 1
 		c.accel_scale = 1.0
+		c.speed_scale = 1.0
+		c.drift_grip = 2.7
+		c.race_wind_on = false
 		c.manual_gearbox = false
 
 
@@ -1424,6 +1429,7 @@ func _start_race_countdown() -> void:
 		c.ai_hop_points = track_manager.all_hop_points.duplicate()
 		c.ai_waypoint_idx = 0
 		c.ai_jump_points.assign(RaceTrackBuilder.jump_points if driving_mode else [])
+		c.race_wind_on = driving_mode
 
 	var is_local_2p_cam := (human_player_count == 2 and (net == null or not net.is_online))
 	cam.mode = GameCamera.CamMode.RACE if is_local_2p_cam else GameCamera.CamMode.PARKOUR_CHASE

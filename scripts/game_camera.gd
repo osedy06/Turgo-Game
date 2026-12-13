@@ -141,7 +141,7 @@ func _process(delta: float) -> void:
 				var spread_zoom := clampf(max_spread * 0.55, 0.0, 14.0)
 				var base_race := Vector3(7.5, 16.5, 13.5) * z_scale
 				target_pos = desired_look + base_race + Vector3(spread_zoom * 0.25, speed_zoom + spread_zoom, speed_zoom * 0.65 + spread_zoom * 0.72)
-				target_fov = 49.0 if any_boost else 43.0
+				target_fov = (49.0 if any_boost else 43.0) + clampf(avg_vel.length() * 0.22, 0.0, 8.0)
 
 		CamMode.PARKOUR_CHASE:
 			# Iconic GTA V 3rd-Person Behind-the-Car Stunt Chase Camera!
@@ -164,7 +164,13 @@ func _process(delta: float) -> void:
 				var side_off := right * (5.5 if car._loop_active else 0.0)
 				target_pos = car_xf.origin - fwd * dist_back + Vector3(0.0, height_up, 0.0) + side_off
 				desired_look = car_xf.origin + fwd * 6.8 + Vector3(0.0, 1.35, 0.0)
-				target_fov = 64.0 if (car.boost_timer > 0.0 or car._loop_active) else 56.0
+				# Sensación de velocidad: el ángulo se abre y la cámara se queda un poco atrás al ir rápido
+				var top := maxf(1.0, car.max_speed * car.speed_scale)
+				var sp_t := clampf(Vector2(car.velocity.x, car.velocity.z).length() / top, 0.0, 1.3)
+				target_fov = (64.0 if (car.boost_timer > 0.0 or car._loop_active) else 56.0) + 12.0 * sp_t * sp_t
+				target_pos -= fwd * (1.6 * sp_t)
+				if sp_t > 0.85 and car.is_on_floor():
+					_shake_amount = maxf(_shake_amount, 0.04 * (sp_t - 0.85) / 0.45)
 
 	var pos_smooth := 1.0 - exp(-7.0 * delta)
 	var look_smooth := 1.0 - exp(-9.5 * delta)

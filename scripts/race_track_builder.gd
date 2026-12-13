@@ -23,6 +23,13 @@ const SPRINT_LENGTH := {16: 420.0, 24: 650.0, 34: 900.0}
 const LONG_SPRINT := 2300.0 # Carrera A → B: largo fijo (varios minutos)
 static var gap_flags := PackedByteArray() # por muestra: 0 pista, 1 rampa de salto, 2 hueco (sin pista)
 static var jump_points: Array[Vector3] = [] # inicio de cada rampa (para la IA de pruebas)
+## Saltos con viento lateral: {a: despegue, b: aterrizaje, dir: lado al que empuja, f: fuerza, ph: fase de ráfaga}
+static var wind_zones: Array[Dictionary] = []
+static var feature_log: Array = [] # [muestra inicial, tipo] (para depurar)
+static var fire_rings: Array = [] # [muestra de despegue, muestra de aterrizaje]
+static var boost_pads: Array[int] = [] # muestras con turbo en el piso (antes de una L)
+static var tunnels: Array = [] # [desde, hasta]
+static var last_samples := PackedVector3Array()
 
 static var _road_mat: StandardMaterial3D = null
 
@@ -42,6 +49,10 @@ static func generate_centerline(layout: String, length_val: int, rng: RandomNumb
 	custom_widths = PackedFloat32Array()
 	gap_flags = PackedByteArray()
 	jump_points.clear()
+	wind_zones.clear()
+	fire_rings.clear()
+	boost_pads.clear()
+	tunnels.clear()
 	if layout == "circuit":
 		for attempt in range(10):
 			var jitter := lerpf(0.62, 0.16, float(attempt) / 9.0)
@@ -140,11 +151,24 @@ static func _technical_sprint(length_val: int, rng: RandomNumberGenerator) -> Pa
 		var w := {"pts": PackedVector3Array([Vector3(0, 0, -START_LEN)]), "wid": PackedFloat32Array([ENTRY_WIDTH]), "grade": PackedFloat32Array([0.0]), "flag": PackedByteArray([0]), "h": 0.0}
 		_t_straight(w, 10, ENTRY_WIDTH, 0.0)
 		var fails := 0
+		var spirals := 0
+		feature_log.clear()
+		var jumps := 0
 		var last_feat := ""
+		var winds: Array = [] # [índice de despegue, índice de aterrizaje, lado, fuerza]
+		var rings: Array = []
+		var pads: Array[int] = []
+		var tuns: Array = []
 		while (w["pts"] as PackedVector3Array).size() * SAMPLE_STEP < target and fails < 40:
-			var feats := ["hairpin", "chicane", "ninety", "sweeper", "narrow", "hill", "ninety", "chicane", "hairpin", "jump", "jump", "switchback", "drift", "hairpin"]
+			var feats := ["hairpin", "chicane", "ele", "ele", "ele_doble", "sweeper", "narrow", "hill", "jump", "viento", "switchback", "drift", "drift", "hairpin", "espiral", "ele", "tunel"]
 			var feat: String = feats[rng.randi_range(0, feats.size() - 1)]
-			if feat == last_feat and feat != "ninety" and feat != "hairpin":
+			if feat == "espiral" and (fails > 20 or spirals >= 3):
+				continue
+			if (feat == "jump" or feat == "viento") and jumps >= 7:
+				continue
+			if feat == "tunel" and tuns.size() >= 2:
+				continue
+			if feat == last_feat and feat != "ele":
 				continue
 			var trial := w.duplicate(true)
 			var side := 1.0 if rng.randf() < 0.5 else -1.0
@@ -167,15 +191,51 @@ static func _technical_sprint(length_val: int, rng: RandomNumberGenerator) -> Pa
 					_t_arc(trial, rng.randf_range(9.5, 11.0), 180.0, -side, TECH_W + 0.6, 0.0)
 					_t_straight(trial, rng.randi_range(4, 7), TECH_W, 0.0)
 				"drift":
-					# Curva larga de radio constante: para entrar derrapando y sostenerlo
-					_t_straight(trial, rng.randi_range(10, 14), TECH_W, 0.0)
-					_t_arc(trial, rng.randf_range(18.0, 26.0), rng.randf_range(130.0, 200.0), side, TECH_W + 1.0, 0.0)
+					# Curva larga de radio constante: para entrar derrapando y sostenerlo largo
+					_t_straight(trial, rng.randi_range(12, 16), TECH_W, 0.0)
+					_t_arc(trial, rng.randf_range(20.0, 30.0), rng.randf_range(150.0, 250.0), side, TECH_W + 1.2, 0.0)
+					_t_straight(trial, rng.randi_range(4, 7), TECH_W, 0.0)
+				"ele":
+					# Curva en L: recta rápida y giro seco de 90° (frenar fuerte o entrar derrapando)
+					if rng.randf() < 0.4:
+						trial["pad"] = (trial["pts"] as PackedVector3Array).size() + 3
+					_t_straight(trial, rng.randi_range(12, 18), TECH_W, 0.0)
+					_t_arc(trial, rng.randf_range(6.5, 7.8), 90.0, side, TECH_W + 0.8, 0.0)
+					_t_straight(trial, rng.randi_range(6, 10), TECH_W, 0.0)
+				"ele_doble":
+					# Escalera: dos L seguidas en sentidos opuestos con un tramo corto entre medio
+					_t_straight(trial, rng.randi_range(12, 16), TECH_W, 0.0)
+					_t_arc(trial, rng.randf_range(6.5, 7.8), 90.0, side, TECH_W + 0.8, 0.0)
+					_t_straight(trial, rng.randi_range(5, 8), TECH_W, 0.0)
+					_t_arc(trial, rng.randf_range(6.5, 7.8), 90.0, -side, TECH_W + 0.8, 0.0)
+					_t_straight(trial, rng.randi_range(6, 9), TECH_W, 0.0)
+				"espiral":
+					# Espiral que sube y pasa por encima de su propia entrada (paso elevado)
+					_t_straight(trial, rng.randi_range(8, 12), TECH_W, 0.0)
+					var ys0: PackedFloat32Array = trial.get("ys", PackedFloat32Array())
+					var cur_y := ys0[ys0.size() - 1] if ys0.size() > 0 else 0.0
+					_t_arc(trial, rng.randf_range(17.0, 20.0), rng.randf_range(385.0, 420.0), side, TECH_W + 0.6, 0.15 if cur_y < 14.0 else -0.15)
+					trial["h"] = float(trial["h"]) - 360.0 * side
+					_t_straight(trial, rng.randi_range(6, 10), TECH_W, 0.0)
+				"viento":
+					# Salto largo con viento cruzado en ráfagas: hay que apuntar contra el viento
+					var land_w2 := rng.randf_range(5.8, 6.8)
+					_t_straight(trial, rng.randi_range(24, 30), TECH_W, 0.0)
+					var k0 := (trial["pts"] as PackedVector3Array).size()
+					_t_straight(trial, 4, TECH_W, 0.0, 1)
+					_t_straight(trial, rng.randi_range(6, 7), land_w2, 0.0, 2)
+					var k1 := (trial["pts"] as PackedVector3Array).size()
+					_t_straight(trial, rng.randi_range(9, 12), land_w2, 0.0)
+					_t_straight(trial, 3, TECH_W, 0.0)
+					trial["wind"] = [k0, k1, 1.0 if rng.randf() < 0.5 else -1.0, rng.randf_range(17.0, 22.0)]
 				"jump":
 					# Salto milimétrico: recta larga para tomar velocidad, rampa, hueco y aterrizaje angosto
 					var land_w := rng.randf_range(5.4, 6.4)
 					_t_straight(trial, rng.randi_range(22, 28), TECH_W, 0.0)
+					var j0 := (trial["pts"] as PackedVector3Array).size()
 					_t_straight(trial, 3, TECH_W, 0.0, 1)
 					_t_straight(trial, rng.randi_range(4, 6), land_w, 0.0, 2)
+					trial["ring"] = [j0 + 2, (trial["pts"] as PackedVector3Array).size()]
 					_t_straight(trial, rng.randi_range(8, 11), land_w, 0.0)
 					_t_straight(trial, 3, TECH_W, 0.0)
 				"chicane":
@@ -186,6 +246,13 @@ static func _technical_sprint(length_val: int, rng: RandomNumberGenerator) -> Pa
 				"ninety":
 					_t_straight(trial, rng.randi_range(8, 14), TECH_W, rng.randf_range(-0.06, 0.06))
 					_t_arc(trial, rng.randf_range(12.0, 16.0), 90.0, side, TECH_W + 0.6, 0.0)
+				"tunel":
+					# Túnel: curva larga a oscuras, sin ver la salida
+					var t0 := (trial["pts"] as PackedVector3Array).size()
+					_t_straight(trial, rng.randi_range(6, 9), TECH_W, 0.0)
+					_t_arc(trial, rng.randf_range(22.0, 30.0), rng.randf_range(60.0, 100.0), side, TECH_W, 0.0)
+					_t_straight(trial, rng.randi_range(4, 7), TECH_W, 0.0)
+					trial["tunel"] = [t0 + 1, (trial["pts"] as PackedVector3Array).size() - 1]
 				"sweeper":
 					_t_arc(trial, rng.randf_range(26.0, 40.0), rng.randf_range(70.0, 120.0), side, TECH_W, rng.randf_range(-0.07, 0.07))
 				"narrow":
@@ -198,6 +265,19 @@ static func _technical_sprint(length_val: int, rng: RandomNumberGenerator) -> Pa
 					_t_straight(trial, rng.randi_range(3, 5), TECH_W, 0.0)
 					_t_straight(trial, rng.randi_range(8, 12), TECH_W, -rng.randf_range(0.09, 0.14))
 			if _t_clear(trial, (w["pts"] as PackedVector3Array).size()) and absf(float(trial["h"])) < 100.0:
+				for key in ["wind", "ring", "pad", "tunel"]:
+					if trial.has(key):
+						match key:
+							"wind": winds.append(trial[key])
+							"ring": rings.append(trial[key])
+							"pad": pads.append(int(trial[key]))
+							"tunel": tuns.append(trial[key])
+						trial.erase(key)
+				feature_log.append([(w["pts"] as PackedVector3Array).size(), feat])
+				if feat == "espiral":
+					spirals += 1
+				if feat == "jump" or feat == "viento":
+					jumps += 1
 				w = trial
 				last_feat = feat
 				fails = 0
@@ -255,6 +335,16 @@ static func _technical_sprint(length_val: int, rng: RandomNumberGenerator) -> Pa
 			else:
 				i2 += 1
 		gap_flags = flags
+		fire_rings = rings
+		boost_pads = pads
+		tunnels = tuns
+		for wd in winds:
+			var ka: int = wd[0]
+			var kb: int = wd[1]
+			if kb >= n:
+				continue
+			var fa := frame_at(pts, ka)
+			wind_zones.append({"a": pts[ka], "b": pts[kb], "dir": fa.basis.x * float(wd[2]), "f": float(wd[3]), "ph": float(ka) * 0.37})
 		# Anchos suavizados; los extremos empalman con las piezas de salida/meta
 		var wid: PackedFloat32Array = w["wid"]
 		var ws := wid.duplicate()
@@ -270,6 +360,7 @@ static func _technical_sprint(length_val: int, rng: RandomNumberGenerator) -> Pa
 			ws[i] = lerpf(ENTRY_WIDTH, ws[i], t)
 			ws[n - 1 - i] = lerpf(ENTRY_WIDTH, ws[n - 1 - i], t)
 		custom_widths = ws
+		last_samples = pts
 		return pts
 	return PackedVector3Array()
 
@@ -292,6 +383,11 @@ static func _t_push(w: Dictionary, p: Vector3, width: float, grade: float, flag:
 	var gr: PackedFloat32Array = w["grade"]
 	gr.append(grade)
 	w["grade"] = gr
+	# Altura aproximada (sin suavizar) para permitir pasos elevados sobre la pista anterior
+	var ys: PackedFloat32Array = w.get("ys", PackedFloat32Array())
+	var y_prev := ys[ys.size() - 1] if ys.size() > 0 else 0.0
+	ys.append(y_prev + grade * SAMPLE_STEP)
+	w["ys"] = ys
 
 
 static func _t_straight(w: Dictionary, count: int, width: float, grade: float, flag: int = 0) -> void:
@@ -314,13 +410,19 @@ static func _t_arc(w: Dictionary, radius: float, angle_deg: float, side: float, 
 static func _t_clear(w: Dictionary, from: int) -> bool:
 	# Las muestras nuevas no pueden pisar la pista anterior (ni la pieza de salida).
 	var pts: PackedVector3Array = w["pts"]
+	var ys: PackedFloat32Array = w.get("ys", PackedFloat32Array())
+	var off := pts.size() - ys.size() # la primera muestra no tiene altura registrada
 	for i in range(from, pts.size()):
 		var p := pts[i]
 		if p.z > -START_LEN + 6.0 and absf(p.x) < 12.0:
 			return false
+		var yi := ys[i - off] if i - off >= 0 else 0.0
 		for j in range(0, maxi(0, i - 14)):
 			var q := pts[j]
 			if Vector2(p.x - q.x, p.z - q.z).length() < 15.0:
+				var yj := ys[j - off] if j - off >= 0 else 0.0
+				if absf(yi - yj) >= 10.0:
+					continue # paso elevado: una pista por encima de la otra
 				return false
 	return true
 
@@ -507,7 +609,259 @@ static func build_segments(samples: PackedVector3Array, closed_loop: bool, runof
 	if runoff_mat == null:
 		_add_gates(pieces, samples)
 		_add_bridges(pieces, samples, radii)
+		if gap_flags.size() == n:
+			for z in wind_zones:
+				_add_wind_fan(pieces, samples, z)
+			for r in fire_rings:
+				_add_fire_ring(pieces, samples, int(r[0]), int(r[1]))
+			for t in tunnels:
+				_add_tunnel(pieces, samples, int(t[0]), int(t[1]))
+			for pi in boost_pads:
+				var hp := pieces[clampi(pi / SAMPLES_PER_SEGMENT, 0, pieces.size() - 1)]
+				hp.add_boost_pad(hp.placement_transform.affine_inverse() * samples[pi], 5.0, 3.4)
 	return pieces
+
+
+static func wind_gust(z: Dictionary) -> float:
+	# Ráfaga entre 0.1 y 1.0, ciclo de ~4 s distinto en cada salto
+	var t := float(Time.get_ticks_msec()) * 0.001
+	return 0.55 + 0.45 * sin(t * 1.55 + float(z["ph"]))
+
+
+static func wind_at(pos: Vector3) -> Vector3:
+	# Empuje lateral (m/s²) del viento cruzado en esta posición; cero fuera de los saltos con viento
+	for z in wind_zones:
+		var a: Vector3 = z["a"]
+		var b: Vector3 = z["b"]
+		if absf(pos.y - a.y) > 9.0:
+			continue
+		var ab := Vector2(b.x - a.x, b.z - a.z)
+		var l := ab.length()
+		if l < 0.5:
+			continue
+		var ap := Vector2(pos.x - a.x, pos.z - a.z)
+		var t := ap.dot(ab) / l
+		if t < -4.0 or t > l + 3.0:
+			continue
+		if absf(ap.cross(ab) / l) > 11.0:
+			continue
+		return (z["dir"] as Vector3) * float(z["f"]) * wind_gust(z)
+	return Vector3.ZERO
+
+
+static func _host_for(pieces: Array[TrackPiece], i: int) -> Node3D:
+	# Nodo en coordenadas de mundo colgado de la pieza que contiene la muestra i
+	var hp := pieces[clampi(i / SAMPLES_PER_SEGMENT, 0, pieces.size() - 1)]
+	var h := Node3D.new()
+	h.transform = hp.placement_transform.affine_inverse()
+	hp.add_child(h)
+	return h
+
+
+static func _add_fire_ring(pieces: Array[TrackPiece], samples: PackedVector3Array, k0: int, k1: int) -> void:
+	# Aro de fuego sobre el hueco del salto (decorado): pasar por el centro
+	if k1 >= samples.size():
+		return
+	var h := _host_for(pieces, k0)
+	var f := frame_at(samples, k0)
+	var mid := (samples[k0] + samples[k1]) * 0.5
+	mid.y = samples[k0].y + 1.9
+	var xf := Transform3D(f.basis, mid)
+	var ring := MeshInstance3D.new()
+	var tm := TorusMesh.new()
+	tm.inner_radius = 4.3
+	tm.outer_radius = 4.8
+	ring.mesh = tm
+	ring.material_override = style_mat("steel")
+	ring.transform = xf * Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3.ZERO)
+	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	h.add_child(ring)
+	var glow := MeshInstance3D.new()
+	var gm := TorusMesh.new()
+	gm.inner_radius = 4.15
+	gm.outer_radius = 4.35
+	glow.mesh = gm
+	glow.material_override = VisualProps.make_emissive_mat(Color("#ff7a18"), 3.0, 0.2)
+	glow.transform = ring.transform
+	glow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	h.add_child(glow)
+	var fire := CPUParticles3D.new()
+	fire.amount = 90
+	fire.lifetime = 0.7
+	fire.local_coords = false
+	fire.emission_shape = CPUParticles3D.EMISSION_SHAPE_RING
+	fire.emission_ring_axis = Vector3(0.0, 0.0, 1.0)
+	fire.emission_ring_radius = 4.55
+	fire.emission_ring_inner_radius = 4.2
+	fire.emission_ring_height = 0.4
+	fire.direction = Vector3(0.0, 1.0, 0.0)
+	fire.spread = 25.0
+	fire.gravity = Vector3(0.0, 3.0, 0.0)
+	fire.initial_velocity_min = 0.8
+	fire.initial_velocity_max = 2.2
+	fire.scale_amount_min = 0.6
+	fire.scale_amount_max = 1.2
+	var c := Curve.new()
+	c.add_point(Vector2(0.0, 1.0))
+	c.add_point(Vector2(1.0, 0.1))
+	fire.scale_amount_curve = c
+	var fm := SphereMesh.new()
+	fm.radius = 0.35
+	fm.height = 0.7
+	fm.radial_segments = 6
+	fm.rings = 3
+	fm.material = VisualProps.make_emissive_mat(Color("#ffb020"), 4.0, 0.0)
+	fire.mesh = fm
+	fire.transform = xf
+	h.add_child(fire)
+
+
+static func _add_tunnel(pieces: Array[TrackPiece], samples: PackedVector3Array, a: int, b: int) -> void:
+	# Túnel de concreto (con paredes sólidas) sobre un tramo de la pista
+	var n := samples.size()
+	b = mini(b, n - 1)
+	if b - a < 4:
+		return
+	var h := _host_for(pieces, a)
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var lights := SurfaceTool.new()
+	lights.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var segs := 10
+	for i in range(a, b):
+		var f0 := frame_at(samples, i)
+		var f1 := frame_at(samples, i + 1)
+		var r0 := width_at(i, n, false) * 0.5 + 0.9
+		var r1 := width_at(i + 1, n, false) * 0.5 + 0.9
+		for k in range(segs):
+			var t0 := PI * float(k) / float(segs)
+			var t1 := PI * float(k + 1) / float(segs)
+			var p00 := f0.origin + f0.basis.x * cos(t0) * r0 + Vector3.UP * (sin(t0) * r0 * 0.75 - 0.3)
+			var p01 := f0.origin + f0.basis.x * cos(t1) * r0 + Vector3.UP * (sin(t1) * r0 * 0.75 - 0.3)
+			var p10 := f1.origin + f1.basis.x * cos(t0) * r1 + Vector3.UP * (sin(t0) * r1 * 0.75 - 0.3)
+			var p11 := f1.origin + f1.basis.x * cos(t1) * r1 + Vector3.UP * (sin(t1) * r1 * 0.75 - 0.3)
+			var nrm := -(f0.basis.x * cos((t0 + t1) * 0.5) + Vector3.UP * sin((t0 + t1) * 0.5)).normalized()
+			TrackPiece._add_quad_cw(st, p00, p10, p11, p01, nrm)
+		if i % 3 == 0:
+			# Franja de luz en el techo
+			var top0 := f0.origin + Vector3.UP * (r0 * 0.75 - 0.42)
+			var top1 := f1.origin + Vector3.UP * (r1 * 0.75 - 0.42)
+			TrackPiece._add_quad_cw(lights, top0 - f0.basis.x * 0.35, top1 - f1.basis.x * 0.35, top1 + f1.basis.x * 0.35, top0 + f0.basis.x * 0.35, Vector3.DOWN)
+	var mi := MeshInstance3D.new()
+	mi.mesh = st.commit()
+	var mat := style_mat("concrete").duplicate() as StandardMaterial3D
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mi.material_override = mat
+	h.add_child(mi)
+	var body := StaticBody3D.new()
+	body.collision_layer = 1
+	body.collision_mask = 0
+	var col := CollisionShape3D.new()
+	col.shape = mi.mesh.create_trimesh_shape()
+	body.add_child(col)
+	h.add_child(body)
+	var lmi := MeshInstance3D.new()
+	lmi.mesh = lights.commit()
+	lmi.material_override = VisualProps.make_emissive_mat(Color("#fde68a"), 2.5, 0.2)
+	lmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	h.add_child(lmi)
+	# Bocas del túnel con franjas de peligro
+	for idx in [a, b]:
+		var fe := frame_at(samples, idx)
+		var rr := width_at(idx, n, false) * 0.5 + 0.9
+		var portal := MeshInstance3D.new()
+		var pm := BoxMesh.new()
+		pm.size = Vector3(rr * 2.0 + 1.6, 1.2, 0.8)
+		portal.mesh = pm
+		portal.material_override = ClimbRouteBuilder._mat("hazard")
+		portal.transform = Transform3D(fe.basis, fe.origin + Vector3.UP * (rr * 0.75 + 0.2))
+		h.add_child(portal)
+
+
+static func _add_wind_fan(pieces: Array[TrackPiece], samples: PackedVector3Array, z: Dictionary) -> void:
+	var a: Vector3 = z["a"]
+	var b: Vector3 = z["b"]
+	var dir: Vector3 = z["dir"]
+	var mid := (a + b) * 0.5
+	var host: TrackPiece = null
+	var best := 1e9
+	for p in pieces:
+		var d := p.placement_transform.origin.distance_to(mid)
+		if d < best:
+			best = d
+			host = p
+	if host == null:
+		return
+	var fan := WindFan.new()
+	fan.zone = z
+	fan.name = "WindFan"
+	# El ventilador mira hacia la pista (sopla en la dirección del viento), del lado de donde viene
+	var fwd := dir.normalized()
+	var up := Vector3.UP
+	var basis := Basis(up.cross(-fwd).normalized(), up, -fwd).orthonormalized()
+	var origin := mid - fwd * 11.0 + Vector3(0.0, 2.2, 0.0)
+	fan.transform = host.placement_transform.affine_inverse() * Transform3D(basis, origin)
+	host.add_child(fan)
+	# Columna y base a franjas
+	var col := MeshInstance3D.new()
+	var cm := BoxMesh.new()
+	cm.size = Vector3(1.4, 44.0, 1.4)
+	col.mesh = cm
+	col.material_override = style_mat("concrete_dark")
+	col.position = Vector3(0.0, -25.0, 0.6)
+	fan.add_child(col)
+	var ring := MeshInstance3D.new()
+	var tm := TorusMesh.new()
+	tm.inner_radius = 2.7
+	tm.outer_radius = 3.2
+	ring.mesh = tm
+	ring.rotation_degrees = Vector3(90.0, 0.0, 0.0)
+	ring.material_override = ClimbRouteBuilder._mat("hazard")
+	fan.add_child(ring)
+	var hub := MeshInstance3D.new()
+	var hm := CylinderMesh.new()
+	hm.top_radius = 0.5
+	hm.bottom_radius = 0.5
+	hm.height = 1.2
+	hub.mesh = hm
+	hub.rotation_degrees = Vector3(90.0, 0.0, 0.0)
+	hub.material_override = style_mat("steel")
+	fan.add_child(hub)
+	var rotor := Node3D.new()
+	fan.add_child(rotor)
+	fan.rotor = rotor
+	for k in range(3):
+		var blade := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(0.7, 2.5, 0.12)
+		blade.mesh = bm
+		blade.material_override = style_mat("curb_w")
+		blade.transform = Transform3D(Basis(Vector3.FORWARD, TAU * float(k) / 3.0), Vector3.ZERO) * Transform3D(Basis(Vector3.UP, 0.35), Vector3(0.0, 1.35, 0.0))
+		rotor.add_child(blade)
+	# Estelas de viento que cruzan el hueco del salto
+	var pr := CPUParticles3D.new()
+	pr.amount = 70
+	pr.lifetime = 1.1
+	pr.local_coords = false
+	pr.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+	pr.emission_box_extents = Vector3(2.6, 2.6, 1.0)
+	pr.direction = Vector3(0.0, 0.0, -1.0)
+	pr.spread = 4.0
+	pr.gravity = Vector3.ZERO
+	pr.initial_velocity_min = 18.0
+	pr.initial_velocity_max = 24.0
+	pr.particle_flag_align_y = true
+	var sm := BoxMesh.new()
+	sm.size = Vector3(0.06, 1.8, 0.06)
+	var smat := StandardMaterial3D.new()
+	smat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	smat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	smat.albedo_color = Color(1.0, 1.0, 1.0, 0.55)
+	sm.material = smat
+	pr.mesh = sm
+	pr.position = Vector3(0.0, 0.0, -1.0)
+	fan.add_child(pr)
+	fan.streaks = pr
 
 
 static func _add_bridges(pieces: Array[TrackPiece], samples: PackedVector3Array, radii: PackedFloat32Array) -> void:
@@ -660,6 +1014,18 @@ static func _add_gates(pieces: Array[TrackPiece], samples: PackedVector3Array) -
 		p._all_meshes.append(bar)
 		k += 60
 		idx += 1
+
+
+static func _over_road(samples: PackedVector3Array, i: int) -> bool:
+	# ¿Hay otro tramo de pista debajo de esta muestra? (paso elevado: sin pilar que lo atraviese)
+	var p := samples[i]
+	for j in range(samples.size()):
+		if absi(j - i) < 14:
+			continue
+		var q := samples[j]
+		if q.y < p.y - 3.0 and Vector2(p.x - q.x, p.z - q.z).length() < 10.0:
+			return true
+	return false
 
 
 static func _build_segment_mesh(p: TrackPiece, samples: PackedVector3Array, radii: PackedFloat32Array, s: int, e: int, n: int, closed_loop: bool, runoff_mat: Material, seg_idx: int) -> void:
@@ -864,9 +1230,10 @@ static func _build_segment_mesh(p: TrackPiece, samples: PackedVector3Array, radi
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		p.add_child(mmi)
 		# Pilar de concreto con cabezal (sin colisión) que baja hasta el agua
-		if seg_idx % 2 == 0 and not (gaps and gap_flags[(s + e) / 2] != 0):
+		if seg_idx % 2 == 0 and not (gaps and gap_flags[(s + e) / 2] != 0) and not _over_road(samples, (s + e) / 2):
 			var mid_p := (s + e) / 2
 			var fp := frame_at(samples, mid_p)
+			var pil_h := 40.0 + maxf(0.0, fp.origin.y)
 			var top_y := -TrackPiece.ROAD_THICKNESS - 1.5
 			var cap := MeshInstance3D.new()
 			var capm := BoxMesh.new()
@@ -879,10 +1246,10 @@ static func _build_segment_mesh(p: TrackPiece, samples: PackedVector3Array, radi
 			p._all_meshes.append(cap)
 			var pil := MeshInstance3D.new()
 			var pm2 := BoxMesh.new()
-			pm2.size = Vector3(1.9, 40.0, 1.5)
+			pm2.size = Vector3(1.9, pil_h, 1.5)
 			pil.mesh = pm2
 			pil.material_override = style_mat("concrete_dark")
-			pil.transform = inv * Transform3D(fp.basis, fp.origin + Vector3(0.0, top_y - 1.1 - 20.0, 0.0))
+			pil.transform = inv * Transform3D(fp.basis, fp.origin + Vector3(0.0, top_y - 1.1 - pil_h * 0.5, 0.0))
 			pil.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			p.add_child(pil)
 			p._all_meshes.append(pil)
