@@ -360,6 +360,41 @@ static func frame_at(samples: PackedVector3Array, i: int) -> Transform3D:
 
 
 static var _stud_m: StandardMaterial3D = null
+static var _style_mats: Dictionary = {}
+
+
+# Estilo "autopista elevada": bordillos rojo/blanco fijos, concreto y verde de checkpoint
+static func style_mat(key: String) -> StandardMaterial3D:
+	if _style_mats.has(key):
+		return _style_mats[key]
+	var m: StandardMaterial3D
+	match key:
+		"curb_r":
+			m = TrackPiece._make_mat(Color("#dc2626"), 0.6, 0.0)
+		"curb_w":
+			m = TrackPiece._make_mat(Color("#f1f5f9"), 0.6, 0.0)
+		"concrete":
+			m = TrackPiece._make_mat(Color("#a3a3a3"), 0.92, 0.0)
+		"concrete_dark":
+			m = TrackPiece._make_mat(Color("#737373"), 0.95, 0.0)
+		"steel":
+			m = TrackPiece._make_mat(Color("#94a3b8"), 0.45, 0.6)
+		"cable":
+			m = TrackPiece._make_mat(Color("#e5e7eb"), 0.4, 0.5)
+		"cp_green":
+			m = VisualProps.make_emissive_mat(Color("#16a34a"), 0.9, 0.3)
+		"checker":
+			m = StandardMaterial3D.new()
+			var img := Image.create(8, 2, false, Image.FORMAT_RGB8)
+			for x in range(8):
+				for y in range(2):
+					img.set_pixel(x, y, Color.WHITE if (x + y) % 2 == 0 else Color("#111111"))
+			var tex := ImageTexture.create_from_image(img)
+			m.albedo_texture = tex
+			m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+			m.roughness = 0.7
+	_style_mats[key] = m
+	return m
 
 
 static func _stud_mat() -> StandardMaterial3D:
@@ -408,7 +443,125 @@ static func build_segments(samples: PackedVector3Array, closed_loop: bool, runof
 		seg_idx += 1
 	if runoff_mat == null:
 		_add_gates(pieces, samples)
+		_add_bridges(pieces, samples, radii)
 	return pieces
+
+
+static func _add_bridges(pieces: Array[TrackPiece], samples: PackedVector3Array, radii: PackedFloat32Array) -> void:
+	# Puentes colgantes (solo decorado) en las rectas largas: dos torres, cables y tirantes.
+	var n := samples.size()
+	var runs: Array = []
+	var i := 6
+	while i < n - 6:
+		if absf(radii[i]) > 140.0:
+			var j := i
+			while j < n - 6 and absf(radii[j]) > 140.0:
+				j += 1
+			if j - i >= 22:
+				runs.append([i, j])
+			i = j + 1
+		else:
+			i += 1
+	runs.sort_custom(func(a, b): return (a[1] - a[0]) > (b[1] - b[0]))
+	for r in runs.slice(0, 3):
+		_build_bridge(pieces, samples, int(r[0]) + 1, int(r[1]) - 1)
+
+
+static func _build_bridge(pieces: Array[TrackPiece], samples: PackedVector3Array, a: int, b: int) -> void:
+	var n := samples.size()
+	var p := pieces[clampi(((a + b) / 2) / SAMPLES_PER_SEGMENT, 0, pieces.size() - 1)]
+	var inv := p.placement_transform.affine_inverse()
+	var parts: Array[Transform3D] = []
+	var span := float(b - a)
+	var t0 := 0.18
+	var t1 := 0.82
+	var top := 17.5
+	var low := 2.6
+	var cable_h := func(t: float) -> float:
+		if t < t0:
+			return lerpf(0.8, top, t / t0)
+		if t > t1:
+			return lerpf(top, 0.8, (t - t1) / (1.0 - t1))
+		var u := (t - t0) / (t1 - t0) * 2.0 - 1.0
+		return low + (top - low) * u * u
+	# Torres
+	for tt in [t0, t1]:
+		var k := a + int(round(span * tt))
+		var f := frame_at(samples, k)
+		var hw := width_at(k, n, false) * 0.5 + 1.1
+		for sx in [-hw, hw]:
+			parts.append(Transform3D(f.basis * Basis.from_scale(Vector3(1.3, 40.0, 1.6)), f.origin + f.basis.x * sx + Vector3(0.0, top + 1.0 - 20.0, 0.0)))
+		for hy in [top + 0.6, 9.0]:
+			parts.append(Transform3D(f.basis * Basis.from_scale(Vector3(hw * 2.0 + 1.3, 0.9, 1.2)), f.origin + Vector3(0.0, hy, 0.0)))
+	# Cables principales y tirantes
+	var k := a
+	while k < b:
+		var k2 := mini(k + 2, b)
+		var fa := frame_at(samples, k)
+		var fb := frame_at(samples, k2)
+		var ha: float = cable_h.call(float(k - a) / span)
+		var hb: float = cable_h.call(float(k2 - a) / span)
+		var hw := width_at(k, n, false) * 0.5 + 1.1
+		for sx in [-hw, hw]:
+			var pa: Vector3 = fa.origin + fa.basis.x * sx + Vector3(0.0, ha, 0.0)
+			var pb: Vector3 = fb.origin + fb.basis.x * sx + Vector3(0.0, hb, 0.0)
+			parts.append(_beam_xf(pa, pb, 0.28))
+			var t := float(k - a) / span
+			if t > t0 + 0.01 and t < t1 - 0.01:
+				var base: Vector3 = fa.origin + fa.basis.x * sx
+				parts.append(Transform3D(Basis.from_scale(Vector3(0.12, ha, 0.12)), base + Vector3(0.0, ha * 0.5, 0.0)))
+		k = k2
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = BoxMesh.new()
+	mm.instance_count = parts.size()
+	for q in range(parts.size()):
+		mm.set_instance_transform(q, inv * parts[q])
+	var mmi := MultiMeshInstance3D.new()
+	mmi.multimesh = mm
+	mmi.material_override = style_mat("cable")
+	p.add_child(mmi)
+
+
+static func _beam_xf(pa: Vector3, pb: Vector3, thick: float) -> Transform3D:
+	# Caja unitaria estirada de pa a pb (eje Z local a lo largo)
+	var d := pb - pa
+	var len := d.length()
+	if len < 0.001:
+		return Transform3D(Basis.from_scale(Vector3(thick, thick, thick)), pa)
+	var z := d / len
+	var up := Vector3.UP if absf(z.y) < 0.95 else Vector3.RIGHT
+	var x := up.cross(z).normalized()
+	var y := z.cross(x)
+	return Transform3D(Basis(x, y, z) * Basis.from_scale(Vector3(thick, thick, len)), (pa + pb) * 0.5)
+
+
+static func add_gantry(parent: Node3D, xf: Transform3D, text: String, half_w: float) -> void:
+	# Pórtico de salida/meta con banda a cuadros y letrero (sin colisión)
+	for sx in [-half_w - 0.6, half_w + 0.6]:
+		var post := MeshInstance3D.new()
+		var pm := BoxMesh.new()
+		pm.size = Vector3(0.6, 8.0, 0.6)
+		post.mesh = pm
+		post.material_override = style_mat("steel")
+		post.transform = xf * Transform3D(Basis.IDENTITY, Vector3(sx, 3.0, 0.0))
+		parent.add_child(post)
+	var band := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(half_w * 2.0 + 1.8, 1.5, 0.4)
+	band.mesh = bm
+	band.material_override = style_mat("checker")
+	band.transform = xf * Transform3D(Basis.IDENTITY, Vector3(0.0, 6.4, 0.0))
+	parent.add_child(band)
+	var lbl := Label3D.new()
+	lbl.text = text
+	lbl.font_size = 96
+	lbl.pixel_size = 0.02
+	lbl.outline_size = 18
+	lbl.modulate = Color("#facc15")
+	lbl.position = (xf * Transform3D(Basis.IDENTITY, Vector3(0.0, 8.4, 0.0))).origin
+	lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	parent.add_child(lbl)
 
 
 static func _add_gates(pieces: Array[TrackPiece], samples: PackedVector3Array) -> void:
@@ -421,21 +574,20 @@ static func _add_gates(pieces: Array[TrackPiece], samples: PackedVector3Array) -
 		var f := frame_at(samples, k)
 		var hw := width_at(k, n, false) * 0.5 + 0.5
 		var inv := p.placement_transform.affine_inverse()
-		var col := Color("#22d3ee") if idx % 2 == 0 else Color("#f43f5e")
-		var mat := VisualProps.make_emissive_mat(col, 2.2, 0.3)
+		var mat := style_mat("cp_green")
 		for sx in [-hw, hw]:
 			var post := MeshInstance3D.new()
 			var pm := BoxMesh.new()
-			pm.size = Vector3(0.35, 9.0, 0.35)
+			pm.size = Vector3(0.3, 6.2, 0.3)
 			post.mesh = pm
-			post.material_override = TrackPiece.mat_curb_white()
-			post.transform = inv * Transform3D(f.basis, f.origin + f.basis.x * sx + Vector3(0.0, 1.5, 0.0))
+			post.material_override = mat
+			post.transform = inv * Transform3D(f.basis, f.origin + f.basis.x * sx + Vector3(0.0, 3.0, 0.0))
 			post.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			p.add_child(post)
 			p._all_meshes.append(post)
 		var bar := MeshInstance3D.new()
 		var bm := BoxMesh.new()
-		bm.size = Vector3(hw * 2.0 + 0.35, 0.35, 0.35)
+		bm.size = Vector3(hw * 2.0 + 0.3, 0.3, 0.3)
 		bar.mesh = bm
 		bar.material_override = mat
 		bar.transform = inv * Transform3D(f.basis, f.origin + Vector3(0.0, 6.0, 0.0))
@@ -465,7 +617,7 @@ static func _build_segment_mesh(p: TrackPiece, samples: PackedVector3Array, radi
 	skirt_a.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var skirt_b := SurfaceTool.new()
 	skirt_b.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var skirt := Vector3(0.0, -(TrackPiece.ROAD_THICKNESS + 0.9), 0.0)
+	var skirt := Vector3(0.0, -(TrackPiece.ROAD_THICKNESS + 1.5), 0.0)
 
 	for i in range(s, e):
 		var f0 := frame_at(samples, i)
@@ -511,13 +663,24 @@ static func _build_segment_mesh(p: TrackPiece, samples: PackedVector3Array, radi
 			var up := Vector3(0.0, 0.012, 0.0)
 			TrackPiece._add_quad_cw(lines, c0 - lr0 * lw + up, c1 - lr1 * lw + up, c1 + lr1 * lw + up, c0 + lr0 * lw + up, Vector3.UP)
 		# Líneas de borde blancas continuas
-		var ew := 0.22
+		var ew := 0.2
+		var eo := 0.95 if runoff_mat == null else 0.35
 		var eup := Vector3(0.0, 0.01, 0.0)
-		TrackPiece._add_quad_cw(lines, l0 + lr0 * 0.35 + eup, l1 + lr1 * 0.35 + eup, l1 + lr1 * (0.35 + ew) + eup, l0 + lr0 * (0.35 + ew) + eup, Vector3.UP)
-		TrackPiece._add_quad_cw(lines, rr0 - lr0 * (0.35 + ew) + eup, rr1 - lr1 * (0.35 + ew) + eup, rr1 - lr1 * 0.35 + eup, rr0 - lr0 * 0.35 + eup, Vector3.UP)
+		TrackPiece._add_quad_cw(lines, l0 + lr0 * eo + eup, l1 + lr1 * eo + eup, l1 + lr1 * (eo + ew) + eup, l0 + lr0 * (eo + ew) + eup, Vector3.UP)
+		TrackPiece._add_quad_cw(lines, rr0 - lr0 * (eo + ew) + eup, rr1 - lr1 * (eo + ew) + eup, rr1 - lr1 * eo + eup, rr0 - lr0 * eo + eup, Vector3.UP)
 		# Pianos rojo/blanco en el interior (y exterior) de las curvas cerradas
 		var rad := radii[i]
-		if absf(rad) < 45.0:
+		if runoff_mat == null:
+			# Bordillo rojo/blanco continuo en ambas orillas (más ancho por dentro de las curvas)
+			has_curb = true
+			var cup2 := Vector3(0.0, 0.03, 0.0)
+			var stc := curb_red if ((i / 2) % 2 == 0) else curb_white
+			var cin := 1.3 if absf(rad) < 40.0 else 0.75
+			var cl := cin if rad < 0.0 else 0.75
+			var cr := cin if rad > 0.0 else 0.75
+			TrackPiece._add_quad_cw(stc, l0 + cup2, l1 + cup2, l1 + lr1 * cl + cup2, l0 + lr0 * cl + cup2, Vector3.UP)
+			TrackPiece._add_quad_cw(stc, rr0 - lr0 * cr + cup2, rr1 - lr1 * cr + cup2, rr1 + cup2, rr0 + cup2, Vector3.UP)
+		elif absf(rad) < 45.0:
 			has_curb = true
 			var cw := 1.0
 			var cup := Vector3(0.0, 0.035, 0.0)
@@ -562,13 +725,14 @@ static func _build_segment_mesh(p: TrackPiece, samples: PackedVector3Array, radi
 
 	var line_mi := MeshInstance3D.new()
 	line_mi.mesh = lines.commit()
-	line_mi.material_override = TrackPiece.mat_curb_white()
+	line_mi.material_override = TrackPiece.mat_curb_white() if runoff_mat != null else style_mat("curb_w")
 	line_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	p.add_child(line_mi)
 	p._all_meshes.append(line_mi)
 
 	if has_curb:
-		for pair in [[curb_red, TrackPiece.mat_curb_red()], [curb_white, TrackPiece.mat_curb_white()]]:
+		var cmats := [TrackPiece.mat_curb_red(), TrackPiece.mat_curb_white()] if runoff_mat != null else [style_mat("curb_r"), style_mat("curb_w")]
+		for pair in [[curb_red, cmats[0]], [curb_white, cmats[1]]]:
 			var cm := MeshInstance3D.new()
 			cm.mesh = (pair[0] as SurfaceTool).commit()
 			if cm.mesh == null or cm.mesh.get_surface_count() == 0:
@@ -579,7 +743,7 @@ static func _build_segment_mesh(p: TrackPiece, samples: PackedVector3Array, radi
 			p._all_meshes.append(cm)
 
 	if runoff_mat == null:
-		for pair in [[skirt_a, TrackPiece.mat_curb_red()], [skirt_b, TrackPiece.mat_curb_white()]]:
+		for pair in [[skirt_a, style_mat("concrete")], [skirt_b, style_mat("concrete")]]:
 			var smi := MeshInstance3D.new()
 			smi.mesh = (pair[0] as SurfaceTool).commit()
 			if smi.mesh == null or smi.mesh.get_surface_count() == 0:
@@ -610,19 +774,26 @@ static func _build_segment_mesh(p: TrackPiece, samples: PackedVector3Array, radi
 		mmi.material_override = _stud_mat()
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		p.add_child(mmi)
-		# Pilar de soporte que se pierde hacia abajo (sin colisión)
+		# Pilar de concreto con cabezal (sin colisión) que baja hasta el agua
 		if seg_idx % 2 == 0:
 			var mid_p := (s + e) / 2
+			var fp := frame_at(samples, mid_p)
+			var top_y := -TrackPiece.ROAD_THICKNESS - 1.5
+			var cap := MeshInstance3D.new()
+			var capm := BoxMesh.new()
+			capm.size = Vector3(width_at(mid_p, n, closed_loop) * 0.8, 1.1, 2.4)
+			cap.mesh = capm
+			cap.material_override = style_mat("concrete")
+			cap.transform = inv * Transform3D(fp.basis, fp.origin + Vector3(0.0, top_y - 0.55, 0.0))
+			cap.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			p.add_child(cap)
+			p._all_meshes.append(cap)
 			var pil := MeshInstance3D.new()
-			var cyl := CylinderMesh.new()
-			cyl.top_radius = 0.7
-			cyl.bottom_radius = 1.2
-			cyl.height = 45.0
-			cyl.radial_segments = 10
-			cyl.rings = 1
-			pil.mesh = cyl
-			pil.material_override = TrackPiece.mat_curb_red() if seg_idx % 4 == 0 else TrackPiece._make_mat(Color("#475569"), 0.9, 0.05)
-			pil.position = inv * (samples[mid_p] + Vector3(0.0, -TrackPiece.ROAD_THICKNESS - 0.9 - 22.5, 0.0))
+			var pm2 := BoxMesh.new()
+			pm2.size = Vector3(1.9, 40.0, 1.5)
+			pil.mesh = pm2
+			pil.material_override = style_mat("concrete_dark")
+			pil.transform = inv * Transform3D(fp.basis, fp.origin + Vector3(0.0, top_y - 1.1 - 20.0, 0.0))
 			pil.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			p.add_child(pil)
 			p._all_meshes.append(pil)

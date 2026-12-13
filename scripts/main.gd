@@ -78,6 +78,7 @@ var _scenic_clouds_root: Node3D = null
 var _scenic_balloons_root: Node3D = null
 var _space_decor_root: Node3D = null
 var _scenic_ocean_mesh: MeshInstance3D = null
+var _ocean_y := -48.0 # agua base: justo debajo de la pista más baja
 var active_season: String = "cielo"
 var sfx: SFXManager = null
 var net: NetworkManager = null
@@ -766,7 +767,7 @@ func _apply_season_theme(season_id: String) -> void:
 			rock_c = Color("#7f6148")
 			grass_c = Color("#5cd63c")
 			foliage_c = Color("#38a828")
-			ocean_c = Color("#2e9c4a")
+			ocean_c = Color("#1d8fb0")
 			cloud_c = Color("#ffffff")
 			cloud_em = Color("#e8ffe8")
 			show_balloons = true
@@ -774,16 +775,16 @@ func _apply_season_theme(season_id: String) -> void:
 			rock_c = Color("#64748b")
 			grass_c = Color("#f1f5f9")
 			foliage_c = Color("#dbeafe")
-			ocean_c = Color("#cbd5e1")
+			ocean_c = Color("#5b9bc4")
 			ocean_em = Color("#e0f2fe")
-			ocean_em_e = 0.14
+			ocean_em_e = 0.06
 			cloud_c = Color("#f8fafc")
 			cloud_em = Color("#e0f2fe")
 		"forestal":
 			rock_c = Color("#5c4738")
 			grass_c = Color("#3b7a38")
 			foliage_c = Color("#255c2e")
-			ocean_c = Color("#1e462a")
+			ocean_c = Color("#1f6f8b")
 			cloud_c = Color("#e2f0e0")
 			cloud_em = Color("#c2dec0")
 		"lava":
@@ -827,9 +828,9 @@ func _apply_season_theme(season_id: String) -> void:
 			rock_c = Color("#b45309")
 			grass_c = Color("#e8a85c")
 			foliage_c = Color("#589c32")
-			ocean_c = Color("#f09866")
+			ocean_c = Color("#1aa3b8")
 			ocean_em = Color("#ff8a5b")
-			ocean_em_e = 0.28
+			ocean_em_e = 0.05
 			cloud_c = Color("#ffd4b8")
 			cloud_em = Color("#ff7e6b")
 		"espacio":
@@ -889,10 +890,14 @@ func _reset_scores() -> void:
 func _process(delta: float) -> void:
 	if state == GameState.MENU and weather:
 		weather.update_weather(delta, Vector3(0.0, 2.0, -8.0), [], null, false)
+	if state in [GameState.RACE, GameState.PARKING_ACTIVE, GameState.COUNTDOWN] and is_instance_valid(_scenic_ocean_mesh) and is_instance_valid(_get_local_car()):
+		var lc := _get_local_car().global_position
+		# El agua sigue al carro; la textura de olas se queda fija en el mundo y se mueve sola
+		_scenic_ocean_mesh.global_position = Vector3(snappedf(lc.x, 64.0), _ocean_y, snappedf(lc.z, 64.0))
+		if _scenic_ocean_mat:
+			_scenic_ocean_mat.uv1_offset += Vector3(delta * 0.004, delta * 0.0025, 0.0)
 	if state == GameState.RACE:
 		var local_car := _get_local_car()
-		if is_instance_valid(_scenic_ocean_mesh):
-			_scenic_ocean_mesh.global_position = Vector3(local_car.global_position.x, -48.0, local_car.global_position.z)
 		if is_instance_valid(_space_decor_root) and _space_decor_root.visible:
 			_space_decor_root.global_position = Vector3(local_car.global_position.x * 0.88, 0.0, local_car.global_position.z * 0.88)
 		if weather:
@@ -2149,8 +2154,23 @@ func _spawn_scenic_backdrop() -> void:
 	o_mesh.size = Vector2(3600.0, 3600.0)
 	var o_mat := StandardMaterial3D.new()
 	o_mat.albedo_color = Color("#167fa8")
-	o_mat.roughness = 0.20
-	o_mat.metallic = 0.25
+	o_mat.roughness = 0.12
+	o_mat.metallic = 0.3
+	# Olas: mapa de normales con ruido (se repite cada 64 m)
+	var wn := NoiseTexture2D.new()
+	wn.width = 256
+	wn.height = 256
+	wn.seamless = true
+	wn.as_normal_map = true
+	wn.bump_strength = 6.0
+	var fnl := FastNoiseLite.new()
+	fnl.frequency = 0.03
+	fnl.fractal_octaves = 3
+	wn.noise = fnl
+	o_mat.normal_enabled = true
+	o_mat.normal_texture = wn
+	o_mat.normal_scale = 0.7
+	o_mat.uv1_scale = Vector3(3600.0 / 32.0, 3600.0 / 32.0, 1.0)
 	_scenic_ocean_mat = o_mat
 	_scenic_ocean_mesh = ocean
 	ocean.mesh = o_mesh
@@ -2274,6 +2294,10 @@ func _refresh_scenic_island_clearance() -> void:
 	# Keep dynamic fall threshold safely below any downhill track pieces!
 	var min_y := track_manager.get_min_track_y() if is_instance_valid(track_manager) else 0.0
 	var safe_fall_y := minf(-8.5, min_y - 9.5)
+	# Agua base de los 3 modos: un poco más abajo del punto donde se reaparece
+	_ocean_y = -48.0 if active_season in ["espacio", "futurista"] else safe_fall_y - 9.0
+	if is_instance_valid(_scenic_ocean_mesh):
+		_scenic_ocean_mesh.global_position.y = _ocean_y
 	for c in racers:
 		if is_instance_valid(c):
 			c.fall_y_threshold = safe_fall_y

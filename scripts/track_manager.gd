@@ -459,6 +459,7 @@ func generate_driving_track(layout: String, length_val: int, seed_val: int, seas
 	_pieces_root.add_child(start_piece)
 	placed_pieces.append(start_piece)
 
+	RaceTrackBuilder.add_gantry(start_piece, Transform3D(Basis.IDENTITY, Vector3(0.0, 0.0, -12.0)), "SALIDA · A", 5.0)
 	var samples := RaceTrackBuilder.generate_centerline(layout, length_val, rng)
 	if RaceTrackBuilder.custom_widths.size() != samples.size():
 		RaceTrackBuilder.apply_elevation(samples, rng, 3.2 if length_val >= 24 else 2.2)
@@ -482,6 +483,7 @@ func generate_driving_track(layout: String, length_val: int, seed_val: int, seas
 		finish_piece.placement_transform = current_tip
 		finish_piece.transform = current_tip
 		_pieces_root.add_child(finish_piece)
+		RaceTrackBuilder.add_gantry(finish_piece, Transform3D(Basis.IDENTITY, Vector3(0.0, 0.0, -6.0)), "🏁 META · B", 5.0)
 
 	_rebuild_waypoints()
 	track_updated.emit()
