@@ -50,7 +50,8 @@ var race_elapsed: float = 0.0
 var race_finish_grace: float = -1.0
 var parking_time_left: float = PARKING_START_TIME
 
-var racers: Array[CarController] = []
+var racers: Array[CarController] = [] # solo los carros en juego (sin bots)
+var all_cars: Array[CarController] = [] # los 4 carros (índice = puesto/slot)
 var racer_appearances: Array[Dictionary] = [
 	{"body": Color("#5b21b6"), "secondary": Color("#f8fafc"), "neon": Color("#4ade20"), "rim": Color("#475569"), "style": CarVisualBase.BodyStyle.MONSTER_3D, "wheels": CarVisualBase.WheelStyle.NEON_RING, "accessory": CarVisualBase.RoofAccessory.NONE},
 	{"body": Color("#ef4444"), "secondary": Color("#f8fafc"), "neon": Color("#00f5d4"), "rim": Color("#e2e8f0"), "style": CarVisualBase.BodyStyle.SPORT, "wheels": CarVisualBase.WheelStyle.SPORT, "accessory": CarVisualBase.RoofAccessory.NONE},
@@ -209,6 +210,7 @@ func _init_racers() -> void:
 		extra_car.name = "Racer_%d" % (i + 1)
 		add_child(extra_car)
 		racers.append(extra_car)
+	all_cars = racers.duplicate()
 
 	var lane_offsets := [0.0, -1.35, 1.35, 0.45]
 	var skills := [1.0, 0.96, 0.92, 0.89]
@@ -266,10 +268,10 @@ func _load_garage() -> void:
 
 
 func _apply_appearance_to_racer(idx: int) -> void:
-	if idx < 0 or idx >= racers.size() or idx >= racer_appearances.size():
+	if idx < 0 or idx >= all_cars.size() or idx >= racer_appearances.size():
 		return
 	var app := racer_appearances[idx]
-	racers[idx].apply_full_appearance(
+	all_cars[idx].apply_full_appearance(
 		app["body"],
 		app["secondary"],
 		app["neon"],
@@ -447,11 +449,12 @@ func _build_garage_showroom(root: Node3D) -> void:
 
 func _on_garage_slot_selected(slot_idx: int) -> void:
 	var idx := clampi(slot_idx, 0, 1)
-	for i in range(racers.size()):
-		racers[i].visible = (i == idx)
-	racers[idx].reset_to_transform(Transform3D(Basis.IDENTITY, Vector3(0.0, 0.65, -7.2)))
+	for i in range(all_cars.size()):
+		all_cars[i].visible = (i == idx)
+	all_cars[idx].process_mode = Node.PROCESS_MODE_INHERIT
+	all_cars[idx].reset_to_transform(Transform3D(Basis.IDENTITY, Vector3(0.0, 0.65, -7.2)))
 	_apply_appearance_to_racer(idx)
-	cam.garage_target = racers[idx]
+	cam.garage_target = all_cars[idx]
 	cam.mode = GameCamera.CamMode.GARAGE
 	hud.show_garage(idx, racer_appearances[idx])
 
@@ -469,8 +472,8 @@ func _on_player_count_changed(count: int) -> void:
 
 
 func _get_local_car() -> CarController:
-	if net != null and net.is_online and net.my_slot_index >= 0 and net.my_slot_index < racers.size():
-		return racers[net.my_slot_index]
+	if net != null and net.is_online and net.my_slot_index >= 0 and net.my_slot_index < all_cars.size():
+		return all_cars[net.my_slot_index]
 	return car_p1
 
 
@@ -478,9 +481,10 @@ func _configure_roster() -> void:
 	driving_mode = false
 	_reset_driving_flags()
 	if net != null and net.is_online:
-		var my_idx := clampi(net.my_slot_index, 0, racers.size() - 1)
-		for i in range(racers.size()):
-			var c := racers[i]
+		var my_idx := clampi(net.my_slot_index, 0, all_cars.size() - 1)
+		var active_on: Array[CarController] = []
+		for i in range(all_cars.size()):
+			var c := all_cars[i]
 			var s: Dictionary = net.room_slots[i] if i < net.room_slots.size() else {}
 			c.player_name = str(s.get("name", "Piloto %d" % (i + 1)))
 			var app_dict: Variant = s.get("appearance", {})
@@ -492,14 +496,17 @@ func _configure_roster() -> void:
 			if i == my_idx:
 				c.control_type = CarController.ControlType.PLAYER_1
 				c.solo_player_all_keys = true
-			elif peer_id == 0 and net.is_host:
-				c.control_type = CarController.ControlType.BOT
-			else:
+				active_on.append(c)
+			elif peer_id != 0:
 				c.control_type = CarController.ControlType.REMOTE
+				active_on.append(c)
+			else:
+				c.control_type = CarController.ControlType.BOT # puesto vacío: sin carro
 
-		var my_car := racers[my_idx]
-		for i in range(racers.size()):
-			racers[i].set_engine_audio(i == my_idx)
+		_set_active_cars(active_on)
+		var my_car := all_cars[my_idx]
+		for i in range(all_cars.size()):
+			all_cars[i].set_engine_audio(i == my_idx)
 		cam.race_target = my_car
 		cam.race_targets = [my_car]
 		_apply_bot_difficulty()
@@ -509,8 +516,8 @@ func _configure_roster() -> void:
 	var names_2p := ["Jugador 1", "Jugador 2", "Bot Amarillo", "Bot Morado"]
 
 	var human_targets: Array[CarController] = []
-	for i in range(racers.size()):
-		var c := racers[i]
+	for i in range(all_cars.size()):
+		var c := all_cars[i]
 		if i == 0:
 			c.control_type = CarController.ControlType.PLAYER_1
 			c.solo_player_all_keys = (human_player_count == 1)
@@ -524,11 +531,28 @@ func _configure_roster() -> void:
 			c.control_type = CarController.ControlType.BOT
 			c.player_name = names_1p[i] if human_player_count == 1 else names_2p[i]
 
+	_set_active_cars(human_targets)
 	for c in racers:
 		c.set_engine_audio(c.is_human())
 	cam.race_target = car_p1
 	cam.race_targets = human_targets
 	_apply_bot_difficulty()
+
+
+# Sin bots: solo los carros de jugadores están en juego; los demás se apagan y se esconden.
+func _set_active_cars(active: Array[CarController]) -> void:
+	racers.clear()
+	for c in all_cars:
+		var on := active.has(c)
+		c.visible = on
+		c.process_mode = Node.PROCESS_MODE_INHERIT if on else Node.PROCESS_MODE_DISABLED
+		if on:
+			racers.append(c)
+		else:
+			c.global_position = Vector3(0.0, -900.0 - 10.0 * float(all_cars.find(c)), 0.0)
+			c.set_engine_audio(false)
+	for c in all_cars:
+		c.rival_cars = racers
 
 
 func _physics_process(delta: float) -> void:
@@ -607,15 +631,10 @@ func _net_physics_sync(delta: float) -> void:
 		return
 	_net_sync_accum = 0.0
 
-	var my_idx := clampi(net.my_slot_index, 0, racers.size() - 1)
-	var my_car := racers[my_idx]
+	var my_idx := clampi(net.my_slot_index, 0, all_cars.size() - 1)
+	var my_car := all_cars[my_idx]
 	net.broadcast_car_state(my_idx, my_car.global_position, my_car.rotation.y, my_car.velocity, my_car._steer_input, my_car.is_drifting, my_car.boost_timer > 0.0)
 
-	if net.is_host:
-		for i in range(racers.size()):
-			var c := racers[i]
-			if c.control_type == CarController.ControlType.BOT:
-				net.broadcast_car_state(i, c.global_position, c.rotation.y, c.velocity, c._steer_input, c.is_drifting, c.boost_timer > 0.0)
 
 
 func _on_host_room_pressed(p_name: String, port: int) -> void:
@@ -649,9 +668,9 @@ func _on_net_match_start_requested(cfg: Dictionary) -> void:
 
 
 func _on_net_car_state_received(slot_idx: int, pos: Vector3, rot_y: float, vel: Vector3, steer: float, drifting: bool, boosting: bool) -> void:
-	if slot_idx < 0 or slot_idx >= racers.size():
+	if slot_idx < 0 or slot_idx >= all_cars.size():
 		return
-	var c := racers[slot_idx]
+	var c := all_cars[slot_idx]
 	if c.control_type == CarController.ControlType.REMOTE:
 		c.apply_remote_state(pos, rot_y, vel, steer, drifting, boosting)
 
@@ -665,9 +684,9 @@ func _is_net_host() -> bool:
 
 
 func _on_net_race_event(kind: String, slot_idx: int, value: float) -> void:
-	if slot_idx >= racers.size():
+	if slot_idx >= all_cars.size():
 		return
-	var c: CarController = racers[slot_idx] if slot_idx >= 0 else null
+	var c: CarController = all_cars[slot_idx] if slot_idx >= 0 else null
 	_applying_net_event = true
 	match kind:
 		"finish":
@@ -937,7 +956,7 @@ func _process(delta: float) -> void:
 		if is_instance_valid(parking_arena):
 			human_spot = parking_arena.get_active_parking_spot_for(local_car)
 			if human_spot == null and is_local_2p:
-				human_spot = parking_arena.get_active_parking_spot_for(racers[1])
+				human_spot = parking_arena.get_active_parking_spot_for(all_cars[1])
 		hud.update_parking_lock(human_spot)
 		hud.update_telemetry(local_car.current_speed_kmh, local_car.boost_timer > 0.0, local_car.is_drifting, local_car.drift_charge >= 0.55, local_car.is_on_ice, local_car.gear, local_car.manual_gearbox)
 
@@ -1309,7 +1328,7 @@ func _begin_build_phase() -> void:
 		cam.build_focus = track_manager.get_build_focus_position()
 		hud.show_toast("🏗️ Esperando a que el Anfitrión construya los 4 tramos...", Color("#38bdf8"))
 		return
-	build_queue = [racers[0], racers[1], racers[2], racers[3]]
+	build_queue = racers.duplicate()
 
 	build_pick_total = build_queue.size()
 	build_pick_idx = 0
@@ -1404,6 +1423,7 @@ func _start_race_countdown() -> void:
 		c.ai_lane_scales = track_manager.all_waypoint_lane_scales.duplicate()
 		c.ai_hop_points = track_manager.all_hop_points.duplicate()
 		c.ai_waypoint_idx = 0
+		c.ai_jump_points.assign(RaceTrackBuilder.jump_points if driving_mode else [])
 
 	var is_local_2p_cam := (human_player_count == 2 and (net == null or not net.is_online))
 	cam.mode = GameCamera.CamMode.RACE if is_local_2p_cam else GameCamera.CamMode.PARKOUR_CHASE
@@ -1461,7 +1481,7 @@ func _check_race_round_over() -> void:
 
 	# Si ya llegaron N-1, el último puesto está decidido. Si el que falta es un bot se termina ya;
 	# si es una persona, le damos unos segundos para que pueda cruzar la meta.
-	if round_finish_order.size() >= racers.size() - 1:
+	if racers.size() >= 2 and round_finish_order.size() >= racers.size() - 1:
 		var human_left := false
 		for c in racers:
 			if not round_finish_order.has(c) and c.is_human():

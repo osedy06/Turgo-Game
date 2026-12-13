@@ -99,6 +99,7 @@ var _drift_tier: int = 0
 var ai_mode: String = "race" # "race" or "parking"
 var ai_waypoints: Array[Vector3] = []
 var ai_lane_scales: PackedFloat32Array = PackedFloat32Array() # por waypoint; vacío = sin límite
+var ai_jump_points: Array[Vector3] = [] # rampas de salto de Carrera: llegar a fondo
 var ai_hop_points: Array[Vector3] = [] # escalones: el bot usa el mini-salto al llegar
 var ai_waypoint_idx: int = 0
 var ai_parking_arena: ParkingArena = null
@@ -1039,7 +1040,16 @@ func _compute_bot_inputs(delta: float) -> Vector3:
 	elif dot_fwd < 0.45 and speed > 13.0:
 		throttle_val = 0.55
 		drift_flag = 1.0
-	if ai_mode == "race":
+	var near_jump := false
+	for jp in ai_jump_points:
+		var dj := jp - global_position
+		if dj.length() < 70.0 and dj.dot(-global_transform.basis.z) > -6.0:
+			near_jump = true
+			break
+	if near_jump:
+		throttle_val = 1.0
+		drift_flag = 0.0
+	elif ai_mode == "race":
 		# Frenar antes de las curvas cerradas (horquillas, esquinas de la torre)
 		var lim := _ai_corner_speed_limit()
 		if speed > lim + 1.0:

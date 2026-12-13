@@ -1246,6 +1246,7 @@ func _build_hub_modes_view(parent: Control) -> void:
 	var tr_vb := VBoxContainer.new()
 	tr_vb.add_theme_constant_override("separation", 5)
 	opt_grid.add_child(tr_vb)
+	tr_vb.visible = false # el largo ya no se elige: las pistas son siempre largas
 	tr_vb.add_child(_make_label("📏  Largo", 13, Color("#e2e8f0")))
 	var tr_row := HBoxContainer.new()
 	tr_row.add_theme_constant_override("separation", 6)
@@ -1385,7 +1386,7 @@ func _build_hub_modes_view(parent: Control) -> void:
 	right_vb.add_child(_mode_hint_lbl)
 
 	# 4. Players & Bots Toggle Row
-	var p_hdr := _make_label("JUGADORES & BOTS", 12, Color("#38bdf8"))
+	var p_hdr := _make_label("JUGADORES", 12, Color("#38bdf8"))
 	right_vb.add_child(p_hdr)
 
 	var players_row := HBoxContainer.new()
@@ -1393,7 +1394,7 @@ func _build_hub_modes_view(parent: Control) -> void:
 	right_vb.add_child(players_row)
 
 	_btn_1p = Button.new()
-	_btn_1p.text = "👤  1 JUGADOR + 3 BOTS"
+	_btn_1p.text = "👤  1 JUGADOR"
 	_btn_1p.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_btn_1p.custom_minimum_size = Vector2(0, 42)
 	_btn_1p.add_theme_font_size_override("font_size", 15)
@@ -1402,7 +1403,7 @@ func _build_hub_modes_view(parent: Control) -> void:
 	players_row.add_child(_btn_1p)
 
 	_btn_2p = Button.new()
-	_btn_2p.text = "👥  2 JUGADORES + 2 BOTS"
+	_btn_2p.text = "👥  2 JUGADORES (pantalla dividida)"
 	_btn_2p.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_btn_2p.custom_minimum_size = Vector2(0, 42)
 	_btn_2p.add_theme_font_size_override("font_size", 15)
@@ -1414,6 +1415,7 @@ func _build_hub_modes_view(parent: Control) -> void:
 	var diff_row := HBoxContainer.new()
 	diff_row.add_theme_constant_override("separation", 8)
 	right_vb.add_child(diff_row)
+	diff_row.visible = false # sin bots
 	diff_row.add_child(_make_label("🤖 Bots:", 13, Color("#e2e8f0")))
 	_diff_btns.clear()
 	for d in [{"id": "facil", "label": "Fácil"}, {"id": "normal", "label": "Normal"}, {"id": "dificil", "label": "Difícil"}]:
@@ -1458,7 +1460,7 @@ func _build_hub_modes_view(parent: Control) -> void:
 	_ctrl_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	right_vb.add_child(_ctrl_lbl)
 
-	_set_random_length(24)
+	_set_random_length(34)
 	_set_random_tracks(1)
 	_set_random_style("sprint")
 	_set_gearbox("auto")
@@ -1622,7 +1624,9 @@ func _build_hub_rooms_view(parent: Control) -> void:
 		room_theme_grid.add_child(rsb)
 		_room_season_btns[sid] = rsb
 
-	_room_rand_row.add_child(_make_label("T:", 12, Color("#cbd5e1")))
+	var t_lbl := _make_label("T:", 12, Color("#cbd5e1"))
+	t_lbl.visible = false
+	_room_rand_row.add_child(t_lbl)
 	_room_len_btns.clear()
 	for lv in [16, 24, 34]:
 		var lb := Button.new()
@@ -1636,6 +1640,7 @@ func _build_hub_rooms_view(parent: Control) -> void:
 			_refresh_room_config_ui()
 			room_config_changed.emit(_room_cfg)
 		)
+		lb.visible = false
 		_room_rand_row.add_child(lb)
 		_room_len_btns[lv] = lb
 
@@ -1781,11 +1786,7 @@ func _refresh_summary_labels() -> void:
 			"parking_chaos":
 				_summary_mode_lbl.text = "🅿️ PARQUEO DE RETOS · %d PUESTOS POR JUGADOR" % _park_count
 			_:
-				var len_txt: String = {16: "CORTA", 24: "MEDIA", 34: "LARGA"}.get(_rand_length, "MEDIA")
-				if _rand_style == "circuit":
-					_summary_mode_lbl.text = "🏁 CIRCUITO %s · %d VUELTA(S) · CAJA %s" % [len_txt, _rand_tracks, _rand_gearbox.to_upper()]
-				else:
-					_summary_mode_lbl.text = "🏁 TRAMO A → B %s · CAJA %s" % [len_txt, _rand_gearbox.to_upper()]
+				_summary_mode_lbl.text = "🏁 TRAMO A → B · CAJA %s" % [_rand_gearbox.to_upper()]
 
 
 func _select_local_mode(mode_id: String) -> void:
@@ -1992,7 +1993,7 @@ func update_room_state(slots: Array[Dictionary], config: Dictionary, is_host: bo
 			sw.color = slot_colors[i % slot_colors.size()]
 			row.add_child(sw)
 
-			var role_tag := "👑 HOST" if peer_id == 1 else ("👤 JUGADOR" if peer_id > 1 else "🤖 BOT IA")
+			var role_tag := "👑 HOST" if peer_id == 1 else ("👤 JUGADOR" if peer_id > 1 else "— libre —")
 			var name_lbl := _make_label("P%d  %s   (%s)" % [i + 1, p_name, role_tag], 14, Color.WHITE if peer_id != 0 else Color("#94a3b8"))
 			name_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			row.add_child(name_lbl)

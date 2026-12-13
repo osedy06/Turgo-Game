@@ -459,6 +459,7 @@ func generate_driving_track(layout: String, length_val: int, seed_val: int, seas
 	_pieces_root.add_child(start_piece)
 	placed_pieces.append(start_piece)
 
+	_restyle_drive_endpiece(start_piece, 14.0)
 	RaceTrackBuilder.add_gantry(start_piece, Transform3D(Basis.IDENTITY, Vector3(0.0, 0.0, -12.0)), "SALIDA · A", 5.0)
 	var samples := RaceTrackBuilder.generate_centerline(layout, length_val, rng)
 	if RaceTrackBuilder.custom_widths.size() != samples.size():
@@ -483,11 +484,35 @@ func generate_driving_track(layout: String, length_val: int, seed_val: int, seas
 		finish_piece.placement_transform = current_tip
 		finish_piece.transform = current_tip
 		_pieces_root.add_child(finish_piece)
+		_restyle_drive_endpiece(finish_piece, 12.0)
 		RaceTrackBuilder.add_gantry(finish_piece, Transform3D(Basis.IDENTITY, Vector3(0.0, 0.0, -6.0)), "🏁 META · B", 5.0)
 
 	_rebuild_waypoints()
 	track_updated.emit()
 	return used_seed
+
+
+# Salida y meta de Carrera con la misma carretera elevada (bordillos, viga y pilares)
+# en vez de las piezas temáticas del catálogo: así todo encaja. Se conservan los gatillos.
+func _restyle_drive_endpiece(piece: TrackPiece, length: float) -> void:
+	for child in piece.get_children():
+		if child is Area3D:
+			continue
+		piece.remove_child(child)
+		child.queue_free()
+	piece._all_meshes.clear()
+	piece._all_colliders.clear()
+	var pts := PackedVector3Array()
+	var z := 0.0
+	while z >= -length - 0.01:
+		pts.append(piece.placement_transform * Vector3(0.0, 0.0, z))
+		z -= RaceTrackBuilder.SAMPLE_STEP
+	var saved := RaceTrackBuilder.custom_widths
+	RaceTrackBuilder.custom_widths = PackedFloat32Array()
+	for seg in RaceTrackBuilder.build_segments(pts, false, null):
+		seg.transform = piece.placement_transform.affine_inverse() * seg.placement_transform
+		piece.add_child(seg)
+	RaceTrackBuilder.custom_widths = saved
 
 
 func build_extreme_climb(theme_id: String, seed_val: int = 0) -> int:
@@ -733,6 +758,8 @@ func get_piece_respawn_transform(piece_idx: int, lane_x: float = 0.0) -> Transfo
 	var idx := clampi(maxi(piece_idx, first_intact_piece_idx), 0, placed_pieces.size() - 1)
 	if idx == 0:
 		return Transform3D(Basis.IDENTITY, Vector3(clampf(lane_x, -2.0, 2.0), 0.75, -6.5))
+	while idx > 1 and bool(placed_pieces[idx].get_meta("unsafe_respawn", false)):
+		idx -= 1
 	var p := placed_pieces[idx]
 	# Spawn right at the solid flat entry apron of that piece (never over a jump gap!)
 	var local_offset := Transform3D(Basis.IDENTITY, Vector3(clampf(lane_x, -1.6, 1.6), 0.85, -1.5))

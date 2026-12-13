@@ -20,6 +20,9 @@ const START_LEN := 14.0 # largo de la pieza "start" del catálogo
 # Largo aproximado por nivel (corta / media / larga)
 const CIRCUIT_RADIUS := {16: 52.0, 24: 70.0, 34: 92.0}
 const SPRINT_LENGTH := {16: 420.0, 24: 650.0, 34: 900.0}
+const LONG_SPRINT := 2300.0 # Carrera A → B: largo fijo (varios minutos)
+static var gap_flags := PackedByteArray() # por muestra: 0 pista, 1 rampa de salto, 2 hueco (sin pista)
+static var jump_points: Array[Vector3] = [] # inicio de cada rampa (para la IA de pruebas)
 
 static var _road_mat: StandardMaterial3D = null
 
@@ -37,6 +40,8 @@ static func generate_centerline(layout: String, length_val: int, rng: RandomNumb
 	# Devuelve los puntos de control (en coordenadas de mundo) de la línea central,
 	# empezando en la salida de la pieza "start" (0, 0, -14) mirando hacia -Z.
 	custom_widths = PackedFloat32Array()
+	gap_flags = PackedByteArray()
+	jump_points.clear()
 	if layout == "circuit":
 		for attempt in range(10):
 			var jitter := lerpf(0.62, 0.16, float(attempt) / 9.0)
@@ -130,16 +135,16 @@ const TECH_NARROW_W := 6.2
 
 
 static func _technical_sprint(length_val: int, rng: RandomNumberGenerator) -> PackedVector3Array:
-	var target: float = SPRINT_LENGTH.get(length_val, 650.0) * 1.15
+	var target: float = LONG_SPRINT
 	for _attempt in range(30):
-		var w := {"pts": PackedVector3Array([Vector3(0, 0, -START_LEN)]), "wid": PackedFloat32Array([ENTRY_WIDTH]), "grade": PackedFloat32Array([0.0]), "h": 0.0}
+		var w := {"pts": PackedVector3Array([Vector3(0, 0, -START_LEN)]), "wid": PackedFloat32Array([ENTRY_WIDTH]), "grade": PackedFloat32Array([0.0]), "flag": PackedByteArray([0]), "h": 0.0}
 		_t_straight(w, 10, ENTRY_WIDTH, 0.0)
 		var fails := 0
 		var last_feat := ""
 		while (w["pts"] as PackedVector3Array).size() * SAMPLE_STEP < target and fails < 40:
-			var feats := ["hairpin", "chicane", "ninety", "sweeper", "narrow", "hill", "ninety", "chicane", "hairpin"]
+			var feats := ["hairpin", "chicane", "ninety", "sweeper", "narrow", "hill", "ninety", "chicane", "hairpin", "jump", "jump", "switchback", "drift", "hairpin"]
 			var feat: String = feats[rng.randi_range(0, feats.size() - 1)]
-			if feat == last_feat and feat != "ninety":
+			if feat == last_feat and feat != "ninety" and feat != "hairpin":
 				continue
 			var trial := w.duplicate(true)
 			var side := 1.0 if rng.randf() < 0.5 else -1.0
@@ -152,8 +157,27 @@ static func _technical_sprint(length_val: int, rng: RandomNumberGenerator) -> Pa
 			match feat:
 				"hairpin":
 					_t_straight(trial, rng.randi_range(6, 10), TECH_W, rng.randf_range(-0.05, 0.08))
-					_t_arc(trial, rng.randf_range(11.0, 13.5), 180.0, side, TECH_W + 1.0, 0.0)
+					_t_arc(trial, rng.randf_range(9.5, 12.0), rng.randf_range(165.0, 195.0), side, TECH_W + 0.6, 0.0)
 					_t_straight(trial, rng.randi_range(5, 9), TECH_W, rng.randf_range(-0.06, 0.08))
+				"switchback":
+					# Dos horquillas seguidas en sentidos opuestos (zigzag de montaña)
+					_t_straight(trial, rng.randi_range(5, 8), TECH_W, 0.06)
+					_t_arc(trial, rng.randf_range(9.5, 11.0), 180.0, side, TECH_W + 0.6, 0.0)
+					_t_straight(trial, rng.randi_range(9, 13), TECH_W, 0.08)
+					_t_arc(trial, rng.randf_range(9.5, 11.0), 180.0, -side, TECH_W + 0.6, 0.0)
+					_t_straight(trial, rng.randi_range(4, 7), TECH_W, 0.0)
+				"drift":
+					# Curva larga de radio constante: para entrar derrapando y sostenerlo
+					_t_straight(trial, rng.randi_range(10, 14), TECH_W, 0.0)
+					_t_arc(trial, rng.randf_range(18.0, 26.0), rng.randf_range(130.0, 200.0), side, TECH_W + 1.0, 0.0)
+				"jump":
+					# Salto milimétrico: recta larga para tomar velocidad, rampa, hueco y aterrizaje angosto
+					var land_w := rng.randf_range(5.4, 6.4)
+					_t_straight(trial, rng.randi_range(22, 28), TECH_W, 0.0)
+					_t_straight(trial, 3, TECH_W, 0.0, 1)
+					_t_straight(trial, rng.randi_range(4, 6), land_w, 0.0, 2)
+					_t_straight(trial, rng.randi_range(8, 11), land_w, 0.0)
+					_t_straight(trial, 3, TECH_W, 0.0)
 				"chicane":
 					_t_straight(trial, rng.randi_range(5, 9), TECH_W, 0.0)
 					var ang := rng.randf_range(45.0, 70.0)
@@ -188,6 +212,7 @@ static func _technical_sprint(length_val: int, rng: RandomNumberGenerator) -> Pa
 		w = fin
 		var pts: PackedVector3Array = w["pts"]
 		var grades: PackedFloat32Array = w["grade"]
+		var flags: PackedByteArray = w["flag"]
 		var n := pts.size()
 		# Alturas: integrar pendientes y suavizarlas (sin quiebres bruscos)
 		var sm := grades.duplicate()
@@ -206,12 +231,38 @@ static func _technical_sprint(length_val: int, rng: RandomNumberGenerator) -> Pa
 			pts[i].y = 0.0 if i < 6 else pts[i].y * float(i - 5) / 5.0
 		for j in range(mini(8, n)):
 			pts[n - 1 - j].y += 0.02 * (1.0 - float(j) / 8.0)
+		# Rampas de salto: suben 0.6 m por muestra (pendiente ~0.3, el carro despega)
+		var i2 := 0
+		while i2 < n:
+			if flags[i2] == 1:
+				var base_y := pts[i2 - 1].y if i2 > 0 else 0.0
+				jump_points.append(pts[i2])
+				var k := 0
+				while i2 < n and flags[i2] == 1:
+					k += 1
+					pts[i2].y = base_y + 0.6 * float(k)
+					i2 += 1
+				var top := base_y + 0.6 * float(k)
+				var gk := 0
+				var gn := 0
+				while i2 + gn < n and flags[i2 + gn] == 2:
+					gn += 1
+				while i2 < n and flags[i2] == 2:
+					gk += 1
+					# La línea de la IA en el aire baja de la rampa al aterrizaje
+					pts[i2].y = lerpf(top, base_y, float(gk) / float(gn + 1))
+					i2 += 1
+			else:
+				i2 += 1
+		gap_flags = flags
 		# Anchos suavizados; los extremos empalman con las piezas de salida/meta
 		var wid: PackedFloat32Array = w["wid"]
 		var ws := wid.duplicate()
 		for _pass in range(2):
 			var tmp2 := ws.duplicate()
 			for i in range(1, n - 1):
+				if flags[i] != 0 or flags[i - 1] != 0 or flags[i + 1] != 0:
+					continue # el aterrizaje angosto empieza de golpe
 				tmp2[i] = (ws[i - 1] + ws[i] + ws[i + 1]) / 3.0
 			ws = tmp2
 		for i in range(mini(SAMPLES_PER_SEGMENT, n)):
@@ -227,7 +278,11 @@ static func _t_dir(h: float) -> Vector3:
 	return Vector3(sin(deg_to_rad(h)), 0.0, -cos(deg_to_rad(h)))
 
 
-static func _t_push(w: Dictionary, p: Vector3, width: float, grade: float) -> void:
+static func _t_push(w: Dictionary, p: Vector3, width: float, grade: float, flag: int = 0) -> void:
+	if w.has("flag"):
+		var fl: PackedByteArray = w["flag"]
+		fl.append(flag)
+		w["flag"] = fl
 	var pts: PackedVector3Array = w["pts"]
 	pts.append(p)
 	w["pts"] = pts
@@ -239,10 +294,10 @@ static func _t_push(w: Dictionary, p: Vector3, width: float, grade: float) -> vo
 	w["grade"] = gr
 
 
-static func _t_straight(w: Dictionary, count: int, width: float, grade: float) -> void:
+static func _t_straight(w: Dictionary, count: int, width: float, grade: float, flag: int = 0) -> void:
 	for _k in range(count):
 		var pts: PackedVector3Array = w["pts"]
-		_t_push(w, pts[pts.size() - 1] + _t_dir(w["h"]) * SAMPLE_STEP, width, grade)
+		_t_push(w, pts[pts.size() - 1] + _t_dir(w["h"]) * SAMPLE_STEP, width, grade, flag)
 
 
 static func _t_arc(w: Dictionary, radius: float, angle_deg: float, side: float, width: float, grade: float) -> void:
@@ -433,6 +488,14 @@ static func build_segments(samples: PackedVector3Array, closed_loop: bool, runof
 		p.placement_transform = frame_at(samples, s)
 		p.transform = p.placement_transform
 		_build_segment_mesh(p, samples, radii, s, e, n, closed_loop, runoff_mat, seg_idx)
+		# No reaparecer en el hueco ni justo antes de una rampa (no daría tiempo de tomar vuelo)
+		if gap_flags.size() == n:
+			var unsafe := false
+			for q in range(s, mini(n, s + 34)):
+				if gap_flags[q] != 0:
+					unsafe = true
+					break
+			p.set_meta("unsafe_respawn", unsafe)
 		for i in range(s + 2, e + 1, 2):
 			p.local_waypoints.append(p.placement_transform.affine_inverse() * samples[i])
 		if p.local_waypoints.is_empty():
@@ -453,9 +516,10 @@ static func _add_bridges(pieces: Array[TrackPiece], samples: PackedVector3Array,
 	var runs: Array = []
 	var i := 6
 	while i < n - 6:
-		if absf(radii[i]) > 140.0:
+		var flat_ok := func(q: int) -> bool: return absf(radii[q]) > 140.0 and (gap_flags.size() != n or gap_flags[q] == 0)
+		if flat_ok.call(i):
 			var j := i
-			while j < n - 6 and absf(radii[j]) > 140.0:
+			while j < n - 6 and flat_ok.call(j):
 				j += 1
 			if j - i >= 22:
 				runs.append([i, j])
@@ -611,6 +675,8 @@ static func _build_segment_mesh(p: TrackPiece, samples: PackedVector3Array, radi
 	var lines := SurfaceTool.new()
 	lines.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var has_curb := false
+	var kick_st := SurfaceTool.new()
+	kick_st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var down := Vector3(0.0, -TrackPiece.ROAD_THICKNESS, 0.0)
 	# Faldón a franjas bajo el borde (solo visual): la cinta flotante se lee mejor a velocidad
 	var skirt_a := SurfaceTool.new()
@@ -619,7 +685,21 @@ static func _build_segment_mesh(p: TrackPiece, samples: PackedVector3Array, radi
 	skirt_b.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var skirt := Vector3(0.0, -(TrackPiece.ROAD_THICKNESS + 1.5), 0.0)
 
+	var gaps := gap_flags.size() == n
 	for i in range(s, e):
+		if gaps and (gap_flags[i] == 2 or gap_flags[i + 1] == 2):
+			# Hueco del salto: sin pista. Tapas verticales en el borde de la rampa y del aterrizaje
+			var fc := frame_at(samples, i + 1 if gap_flags[i] != 2 else i)
+			if gap_flags[i] != 2 or gap_flags[i + 1] != 2:
+				var wc := width_at(i if gap_flags[i] != 2 else i + 1, n, closed_loop) * 0.5
+				var cc := inv * fc.origin
+				var lrc := inv.basis * fc.basis.x
+				var dn := Vector3(0.0, -(TrackPiece.ROAD_THICKNESS + 1.5), 0.0)
+				var face := inv.basis * (-fc.basis.z if gap_flags[i] != 2 else fc.basis.z)
+				TrackPiece._add_quad_cw(skirt_a, cc + lrc * wc, cc - lrc * wc, cc - lrc * wc + dn, cc + lrc * wc + dn, face)
+				TrackPiece._add_quad_cw(skirt_a, cc - lrc * wc, cc + lrc * wc, cc + lrc * wc + dn, cc - lrc * wc + dn, -face)
+			continue
+		var is_kick := gaps and gap_flags[i] == 1
 		var f0 := frame_at(samples, i)
 		var f1 := frame_at(samples, i + 1)
 		var w0 := width_at(i, n, closed_loop) * 0.5
@@ -635,6 +715,8 @@ static func _build_segment_mesh(p: TrackPiece, samples: PackedVector3Array, radi
 		var rr0 := c0 + lr0 * w0
 		var rr1 := c1 + lr1 * w1
 		# Calzada: superficie, fondo y laterales
+		if is_kick:
+			TrackPiece._add_quad_cw(kick_st, l0 + Vector3(0, 0.01, 0), l1 + Vector3(0, 0.01, 0), rr1 + Vector3(0, 0.01, 0), rr0 + Vector3(0, 0.01, 0), Vector3.UP)
 		TrackPiece._add_quad_cw(road, l0, l1, rr1, rr0, Vector3.UP)
 		TrackPiece._add_quad_cw(road, rr0 + down, rr1 + down, l1 + down, l0 + down, Vector3.DOWN)
 		TrackPiece._add_quad_cw(road, l0 + down, l1 + down, l1, l0, -lr0)
@@ -723,6 +805,13 @@ static func _build_segment_mesh(p: TrackPiece, samples: PackedVector3Array, radi
 		run_col.shape = run_mi.mesh.create_trimesh_shape()
 		run_body.add_child(run_col)
 
+	var kick_mesh := kick_st.commit()
+	if kick_mesh != null and kick_mesh.get_surface_count() > 0:
+		var kmi := MeshInstance3D.new()
+		kmi.mesh = kick_mesh
+		kmi.material_override = ClimbRouteBuilder._mat("kick")
+		p.add_child(kmi)
+		p._all_meshes.append(kmi)
 	var line_mi := MeshInstance3D.new()
 	line_mi.mesh = lines.commit()
 	line_mi.material_override = TrackPiece.mat_curb_white() if runoff_mat != null else style_mat("curb_w")
@@ -760,7 +849,7 @@ static func _build_segment_mesh(p: TrackPiece, samples: PackedVector3Array, radi
 		mm.mesh = stud
 		var studs: Array[Transform3D] = []
 		for i in range(s, e):
-			if i % 3 != 0:
+			if i % 3 != 0 or (gaps and gap_flags[i] == 2):
 				continue
 			var fs := frame_at(samples, i)
 			var hws := width_at(i, n, closed_loop) * 0.5 - 0.12
@@ -775,7 +864,7 @@ static func _build_segment_mesh(p: TrackPiece, samples: PackedVector3Array, radi
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		p.add_child(mmi)
 		# Pilar de concreto con cabezal (sin colisión) que baja hasta el agua
-		if seg_idx % 2 == 0:
+		if seg_idx % 2 == 0 and not (gaps and gap_flags[(s + e) / 2] != 0):
 			var mid_p := (s + e) / 2
 			var fp := frame_at(samples, mid_p)
 			var top_y := -TrackPiece.ROAD_THICKNESS - 1.5
