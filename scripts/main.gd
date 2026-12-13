@@ -343,14 +343,16 @@ func _apply_appearance_to_racer(idx: int) -> void:
 		app["rim"],
 		int(app.get("style", 0)) as CarVisualBase.BodyStyle,
 		int(app.get("wheels", 0)) as CarVisualBase.WheelStyle,
-		int(app.get("accessory", 0)) as CarVisualBase.RoofAccessory,
+		CarVisualBase.RoofAccessory.NONE, # accesorios de techo quitados (Edu)
 		int(app.get("finish", 0)),
 		int(app.get("livery", 0)),
-		int(app.get("parts", 0))
+		0 # piezas de tuneo quitadas (Edu): se ignoran aunque estén en un guardado viejo
 	)
 
 
 func _open_garage() -> void:
+	if is_instance_valid(start_menu):
+		start_menu.hide_all()
 	state = GameState.GARAGE
 	cup_active = false
 	if weather:

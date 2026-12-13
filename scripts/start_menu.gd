@@ -398,10 +398,10 @@ func _apply_app(v: CarVisualBase, app: Dictionary, style: int) -> void:
 	if not is_instance_valid(v) or app.is_empty():
 		return
 	v.apply_palette(app.get("body", Color.RED), app.get("secondary", Color.WHITE), app.get("neon", Color.CYAN), app.get("rim", Color.GRAY),
-		style, int(app.get("wheels", 0)), int(app.get("accessory", 0)))
+		style, int(app.get("wheels", 0)), 0)
 	v.paint_finish = int(app.get("finish", 0))
 	v.livery = int(app.get("livery", 0))
-	v.tuning_parts = int(app.get("parts", 0))
+	v.tuning_parts = 0
 
 
 # ---------------------------------------------------------------- SALA DE ESPERA

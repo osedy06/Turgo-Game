@@ -34,8 +34,20 @@ uniform float metal = 0.3;
 uniform float rough = 0.24;
 uniform float flake = 0.0;
 uniform int livery = 0;
+uniform float pearl = 0.0;
+uniform float chameleon = 0.0;
+uniform float glow = 0.0;
 uniform mat4 car_inv;
 varying vec3 cpos;
+float hash3(vec3 p) { return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
+float vnoise(vec3 p) {
+	vec3 i = floor(p);
+	vec3 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	float a = mix(mix(hash3(i), hash3(i + vec3(1, 0, 0)), f.x), mix(hash3(i + vec3(0, 1, 0)), hash3(i + vec3(1, 1, 0)), f.x), f.y);
+	float b = mix(mix(hash3(i + vec3(0, 0, 1)), hash3(i + vec3(1, 0, 1)), f.x), mix(hash3(i + vec3(0, 1, 1)), hash3(i + vec3(1, 1, 1)), f.x), f.y);
+	return mix(a, b, f.z);
+}
 vec3 rgb2hsv(vec3 c) {
 	vec4 K = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
 	vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g));
@@ -66,10 +78,40 @@ void fragment() {
 	} else if (livery == 4) {
 		float band = abs((cpos.y - 0.6) + cpos.z * 0.32);
 		m = step(0.38, abs(cpos.x)) * (1.0 - step(0.08, band));
+	} else if (livery == 5) {
+		// Llamas: salen del frente (−Z) y se abren hacia atrás con bordes ondulados
+		float edge = -0.75 + 0.6 * abs(sin(cpos.y * 21.0 + 0.7)) + 0.3 * sin(cpos.y * 47.0 + abs(cpos.x) * 6.0);
+		m = smoothstep(0.03, -0.03, cpos.z - edge);
+	} else if (livery == 6) {
+		// Camuflaje: manchas suaves en dos tonos
+		m = step(0.52, vnoise(cpos * 2.3 + vec3(3.1)));
+	} else if (livery == 7) {
+		// Degradado del frente hacia atrás
+		m = smoothstep(-1.6, 1.6, cpos.z);
+	} else if (livery == 8) {
+		// Capó y techo de fibra de carbono
+		m = step(0.56, cpos.y) * step(abs(cpos.x), 0.55) * step(cpos.z, -0.35);
+	} else if (livery == 9) {
+		// Rayas de tigre
+		m = step(0.55, sin(cpos.z * 14.0 + sin(cpos.y * 9.0) * 2.0 + abs(cpos.x) * 3.0));
 	}
 	float shade = clamp(mix(0.9, hsv.z / 0.7, 0.45), 0.5, 1.2);
-	vec3 pc = mix(body_col.rgb, second_col.rgb, m) * shade;
+	vec3 base = body_col.rgb;
+	vec3 sec = second_col.rgb;
+	if (livery == 8) {
+		// Tejido de carbono: cuadritos diagonales oscuros
+		vec2 g = floor(vec2(cpos.x + cpos.z, cpos.x - cpos.z) * 18.0);
+		sec = mix(vec3(0.03), vec3(0.13), mod(g.x + g.y, 2.0));
+	}
+	vec3 pc = mix(base, sec, m);
+	float fres = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 1.4);
+	// Camaleón: el color cambia al principal ↔ secundario según el ángulo
+	pc = mix(pc, mix(sec, base, m), clamp(fres * 1.6, 0.0, 1.0) * chameleon);
+	// Perlado: brillo nacarado claro en los bordes
+	pc = mix(pc, pc * 0.6 + vec3(0.42, 0.4, 0.5), fres * pearl);
+	pc *= shade;
 	ALBEDO = mix(t, pc, paint);
+	EMISSION = pc * glow * paint * (0.55 + 0.45 * fres);
 	float n = fract(sin(dot(floor(cpos * 70.0), vec3(12.9898, 78.233, 37.719))) * 43758.5453);
 	METALLIC = mix(orm.b * 0.6, metal, paint);
 	ROUGHNESS = mix(max(orm.g, 0.35), clamp(rough + (n - 0.5) * flake, 0.02, 1.0), paint);
@@ -276,6 +318,10 @@ const FINISH_PRESETS := [
 	{"metal": 0.7, "rough": 0.32, "flake": 0.14}, # metálico con escarcha
 	{"metal": 0.0, "rough": 0.88, "flake": 0.0}, # mate
 	{"metal": 1.0, "rough": 0.06, "flake": 0.0}, # cromo
+	{"metal": 0.35, "rough": 0.12, "flake": 0.05, "pearl": 0.9}, # perlado
+	{"metal": 0.4, "rough": 0.5, "flake": 0.0}, # satinado
+	{"metal": 0.75, "rough": 0.18, "flake": 0.08, "chameleon": 1.0}, # camaleón
+	{"metal": 0.1, "rough": 0.3, "flake": 0.0, "glow": 2.2}, # neón (la carrocería brilla)
 ]
 static var _paint_shader: Shader = null
 var _mat_body_paint: ShaderMaterial
@@ -430,6 +476,9 @@ func _apply_colors() -> void:
 		_mat_edu.set_shader_parameter("rough", fp3["rough"])
 		_mat_edu.set_shader_parameter("flake", fp3["flake"])
 		_mat_edu.set_shader_parameter("livery", livery)
+		_mat_edu.set_shader_parameter("pearl", float(fp3.get("pearl", 0.0)))
+		_mat_edu.set_shader_parameter("chameleon", float(fp3.get("chameleon", 0.0)))
+		_mat_edu.set_shader_parameter("glow", float(fp3.get("glow", 0.0)))
 	if _mat_secondary:
 		_mat_secondary.albedo_color = secondary_color
 	if _mat_neon:

@@ -2176,75 +2176,32 @@ func _build_garage_panel() -> void:
 		wheel_row.add_child(wb)
 		_garage_wheel_btns.append(wb)
 
-	# Roof accessory selector
-	gv.add_child(_make_label("ACCESORIO DE TECHO", 12, Color("#94a3b8")))
-	var acc_row := HBoxContainer.new()
-	acc_row.add_theme_constant_override("separation", 7)
-	gv.add_child(acc_row)
-	_garage_acc_btns.clear()
-	var acc_names := ["Ninguno", "🚨 Sirena", "🚀 Cohetes", "👑 Corona"]
-	for i in range(acc_names.size()):
-		var ab := Button.new()
-		ab.text = acc_names[i]
-		ab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		ab.custom_minimum_size = Vector2(0, 34)
-		ab.add_theme_font_size_override("font_size", 13)
-		ab.add_theme_color_override("font_color", Color.WHITE)
-		var a_idx := i
-		ab.pressed.connect(func():
-			_garage_state["accessory"] = a_idx
-			sync_garage_state(_garage_active_slot, _garage_state)
-			garage_appearance_changed.emit(_garage_active_slot, _garage_state)
-		)
-		acc_row.add_child(ab)
-		_garage_acc_btns.append(ab)
-
+	# (Edu: sin accesorios de techo ni piezas de tuneo; en su lugar más pinturas y colores)
 	# Tuneo de pintura: acabado y vinilo
-	_add_garage_option_row(gv, "ACABADO DE PINTURA", "finish", ["✨ Brillante", "💎 Metálico", "🌑 Mate", "🪞 Cromo"])
-	_add_garage_option_row(gv, "VINILO / DISEÑO", "livery", ["Liso", "Doble franja", "Dos tonos", "Cuadros", "Rayo"])
-
-	# Piezas de tuneo (modeladas en Blender): se encienden y apagan, se pueden combinar
-	gv.add_child(_make_label("PIEZAS DE TUNEO (combínalas)", 12, Color("#94a3b8")))
-	var part_names := ["⚙ Compresor", "🪽 Alerón GT", "💡 Barra luces", "🚧 Defensa", "🔥 Escapes", "◎ Rines"]
-	_garage_part_btns.clear()
-	var part_rows: Array = []
-	for r in range(2):
-		var prow := HBoxContainer.new()
-		prow.add_theme_constant_override("separation", 6)
-		gv.add_child(prow)
-		part_rows.append(prow)
-	for i in range(part_names.size()):
-		var pb := Button.new()
-		pb.text = part_names[i]
-		pb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		pb.custom_minimum_size = Vector2(0, 34)
-		pb.add_theme_font_size_override("font_size", 12)
-		pb.add_theme_color_override("font_color", Color.WHITE)
-		var bit := 1 << i
-		pb.pressed.connect(func():
-			_garage_state["parts"] = int(_garage_state.get("parts", 0)) ^ bit
-			sync_garage_state(_garage_active_slot, _garage_state)
-			garage_appearance_changed.emit(_garage_active_slot, _garage_state)
-		)
-		(part_rows[i / 3] as HBoxContainer).add_child(pb)
-		_garage_part_btns.append(pb)
+	_add_garage_option_row(gv, "ACABADO DE PINTURA", "finish", ["✨ Brillante", "💎 Metálico", "🌑 Mate", "🪞 Cromo", "🫧 Perlado", "🎨 Satinado", "🦎 Camaleón", "💡 Neón"])
+	_add_garage_option_row(gv, "VINILO / DISEÑO", "livery", ["Liso", "Doble franja", "Dos tonos", "Cuadros", "Rayo", "🔥 Llamas", "🪖 Camuflaje", "🌅 Degradado", "⬛ Carbono", "🐯 Tigre"])
 
 	# Color swatch rows
 	var body_palette: Array[Color] = [
-		Color("#ff4d2e"), Color("#38bdf8"), Color("#facc15"), Color("#a855f7"),
-		Color("#22c55e"), Color("#ff6b00"), Color("#ec4899"), Color("#f8fafc"), Color("#1e293b"),
-		Color("#0ea5e9"), Color("#be123c"), Color("#84cc16"), Color("#d4af37"),
+		Color("#ff4d2e"), Color("#dc2626"), Color("#be123c"), Color("#7f1d1d"), Color("#ff6b00"), Color("#f59e0b"),
+		Color("#facc15"), Color("#fde047"), Color("#84cc16"), Color("#22c55e"), Color("#15803d"), Color("#065f46"),
+		Color("#14b8a6"), Color("#00f5d4"), Color("#0ea5e9"), Color("#38bdf8"), Color("#2563eb"), Color("#1e3a8a"),
+		Color("#6366f1"), Color("#a855f7"), Color("#7e22ce"), Color("#ec4899"), Color("#f472b6"), Color("#fda4af"),
+		Color("#d4af37"), Color("#b45309"), Color("#78350f"), Color("#a3a3a3"), Color("#64748b"), Color("#334155"),
+		Color("#1e293b"), Color("#0a0a0a"), Color("#f8fafc"), Color("#e7e5e4"), Color("#c0c0c0"), Color("#556b2f"),
 	]
 	var stripe_palette: Array[Color] = [
-		Color("#f8fafc"), Color("#0f172a"), Color("#ffd166"), Color("#00f5d4"),
-		Color("#ff4d2e"), Color("#ec4899"), Color("#22c55e"),
+		Color("#f8fafc"), Color("#0f172a"), Color("#0a0a0a"), Color("#ffd166"), Color("#facc15"), Color("#00f5d4"),
+		Color("#38bdf8"), Color("#2563eb"), Color("#ff4d2e"), Color("#dc2626"), Color("#ff6b00"), Color("#ec4899"),
+		Color("#a855f7"), Color("#22c55e"), Color("#84cc16"), Color("#d4af37"), Color("#c0c0c0"), Color("#64748b"),
 	]
 	var neon_palette: Array[Color] = [
-		Color("#00f5d4"), Color("#ffd166"), Color("#ff4d2e"), Color("#ec4899"),
-		Color("#38bdf8"), Color("#22c55e"), Color("#a855f7"),
+		Color("#00f5d4"), Color("#ffd166"), Color("#ff4d2e"), Color("#ec4899"), Color("#38bdf8"), Color("#22c55e"),
+		Color("#a855f7"), Color("#f8fafc"), Color("#ff6b00"), Color("#84cc16"), Color("#2563eb"), Color("#facc15"),
 	]
 	var rim_palette: Array[Color] = [
-		Color("#e2e8f0"), Color("#ffd166"), Color("#1e293b"), Color("#00f5d4"), Color("#ff4d2e"),
+		Color("#e2e8f0"), Color("#c0c0c0"), Color("#ffd166"), Color("#d4af37"), Color("#1e293b"), Color("#0a0a0a"),
+		Color("#00f5d4"), Color("#ff4d2e"), Color("#38bdf8"), Color("#ec4899"), Color("#22c55e"), Color("#a855f7"),
 	]
 
 	_add_swatch_section(gv, "COLOR PRINCIPAL (CARROCERÍA)", "body", body_palette)
@@ -2266,10 +2223,10 @@ func _build_garage_panel() -> void:
 		_garage_state["rim"] = rim_palette[randi() % rim_palette.size()]
 		_garage_state["style"] = randi() % 5
 		_garage_state["wheels"] = randi() % 4
-		_garage_state["accessory"] = randi() % 4
-		_garage_state["finish"] = randi() % 4
-		_garage_state["livery"] = randi() % 5
-		_garage_state["parts"] = randi() % 64
+		_garage_state["accessory"] = 0
+		_garage_state["finish"] = randi() % 8
+		_garage_state["livery"] = randi() % 10
+		_garage_state["parts"] = 0
 		sync_garage_state(_garage_active_slot, _garage_state)
 		garage_appearance_changed.emit(_garage_active_slot, _garage_state)
 	)
@@ -2284,14 +2241,17 @@ func _build_garage_panel() -> void:
 
 func _add_garage_option_row(gv: VBoxContainer, title: String, key: String, names: Array) -> void:
 	gv.add_child(_make_label(title, 12, Color("#94a3b8")))
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 6)
+	var row := GridContainer.new() # varias filas: hay muchos acabados y vinilos
+	row.columns = 4 if names.size() % 4 == 0 else 5
+	row.add_theme_constant_override("h_separation", 6)
+	row.add_theme_constant_override("v_separation", 6)
 	gv.add_child(row)
 	var btns: Array = []
 	for i in range(names.size()):
 		var b := Button.new()
 		b.text = str(names[i])
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.clip_text = true
 		b.custom_minimum_size = Vector2(0, 34)
 		b.add_theme_font_size_override("font_size", 12)
 		b.add_theme_color_override("font_color", Color.WHITE)
