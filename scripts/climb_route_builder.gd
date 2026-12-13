@@ -839,9 +839,9 @@ static func _build_piece_mesh(p: TrackPiece, samples: PackedVector3Array, kinds:
 # o bajan (bajadas, caídas), unidos por plataformas de esquina (90° o vuelta en U) dentro
 # de una huella chica: la ruta se apila hacia arriba. Muchos tramos tienen un segundo
 # carril al lado (saltos o vigas) que llega a la misma esquina.
-const T_HALF := 40.0 # la torre ocupa como máximo un cuadrado de 80 m
-const T_PAD_W := 17.0
-const T_LANE_W := 5.6
+const T_HALF := 48.0 # la torre ocupa como máximo un cuadrado de 96 m
+const T_PAD_W := 11.5 # plataformas chicas: hay que frenar y girar con precisión
+const T_LANE_W := 4.6
 const T_ALT_OFF := 6.0
 const T_CORNER_R := 9.5
 const T_CLEAR_Y := 7.5 # dos pisos que se tapan deben estar al menos así de separados
@@ -849,7 +849,7 @@ const T_CLEAR_Y := 7.5 # dos pisos que se tapan deben estar al menos así de sep
 
 static func generate_tower(rng: RandomNumberGenerator, difficulty: int) -> Dictionary:
 	var d := clampi(difficulty, 0, 5)
-	var target_h := 42.0 + 6.0 * float(d)
+	var target_h := 105.0 + 8.0 * float(d) # torre alta: subir cuesta varios minutos
 	var w := {
 		"samples": PackedVector3Array([Vector3(0.0, 0.0, -START_LEN)]),
 		"kinds": PackedInt32Array(),
@@ -870,11 +870,31 @@ static func generate_tower(rng: RandomNumberGenerator, difficulty: int) -> Dicti
 	var spin := 1.0 if rng.randf() < 0.5 else -1.0
 	var ext_min := Vector2(0.0, -START_LEN)
 	var ext_max := Vector2(0.0, -START_LEN)
-	while (w["samples"] as PackedVector3Array)[(w["samples"] as PackedVector3Array).size() - 1].y < target_h and stall < 80:
+	var history: Array = [] # para retroceder cuando la torre queda encerrada
+	var iters := 0
+	while (w["samples"] as PackedVector3Array)[(w["samples"] as PackedVector3Array).size() - 1].y < target_h and iters < 2500:
+		iters += 1
+		if stall >= 24:
+			if history.is_empty():
+				break
+			# Callejón sin salida: deshacer los dos últimos tramos y probar otra cosa
+			var back: Array = history.pop_back()
+			if not history.is_empty() and stall >= 24:
+				back = history.pop_back()
+			w = back[0]
+			occ = back[1]
+			ext_min = back[2]
+			ext_max = back[3]
+			corners = back[4]
+			spin = back[5]
+			checkpoints = back[6]
+			last_type = back[7]
+			stall = 0
+			continue
 		var trial := w.duplicate(true)
 		var from := (trial["samples"] as PackedVector3Array).size()
 		var m := rng.randi_range(12, 18)
-		var types := ["rampa", "rampa", "salto", "escalon", "viga", "tablones"]
+		var types := ["rampa", "salto", "escalon", "viga", "tablones", "viga_curva", "salto", "viga"]
 		var cur_y: float = (trial["samples"] as PackedVector3Array)[from - 1].y
 		if cur_y > 12.0:
 			types.append("bajada")
@@ -925,7 +945,7 @@ static func generate_tower(rng: RandomNumberGenerator, difficulty: int) -> Dicti
 			continue
 		# Segundo carril (opcional) al lado del tramo
 		var alt := {}
-		if corners >= 1 and t != "caida" and rng.randf() < 0.9:
+		if false: # una sola ruta (sin carriles alternos)
 			var a_side := 1.0 if rng.randf() < 0.5 else -1.0
 			alt = _tw_alt_lane(rng, ss, from - 1, run_end - 1, a_side, d)
 			if not alt.is_empty():
@@ -939,6 +959,7 @@ static func generate_tower(rng: RandomNumberGenerator, difficulty: int) -> Dicti
 							break
 					if alt.is_empty():
 						break
+		history.append([w, occ.duplicate(), ext_min, ext_max, corners, spin, checkpoints.duplicate(), last_type])
 		w = trial
 		for i in range(from, ss.size()):
 			occ.append([ss[i], float(ww[mini(i - 1, ww.size() - 1)])])
@@ -960,6 +981,8 @@ static func generate_tower(rng: RandomNumberGenerator, difficulty: int) -> Dicti
 		last_type = t
 		stall = 0
 	if (w["samples"] as PackedVector3Array)[(w["samples"] as PackedVector3Array).size() - 1].y < target_h * 0.8:
+		if OS.has_environment("TW_DEBUG"):
+			print("tower stuck at ", (w["samples"] as PackedVector3Array)[(w["samples"] as PackedVector3Array).size() - 1].y, " corners ", corners)
 		return {}
 	# Cima: recta final hacia la meta (que no choque con nada)
 	var fin := w.duplicate(true)
@@ -1012,6 +1035,18 @@ static func _tw_arc(w: Dictionary, radius: float, angle_deg: float, side: float,
 		_push(w, p, kind, width, 0.0)
 
 
+static func _tw_arc_grade(w: Dictionary, radius: float, angle_deg: float, side: float, kind: int, width: float, grade: float) -> void:
+	var steps := maxi(2, int(round(deg_to_rad(angle_deg) * radius / STEP)))
+	var dh := angle_deg / float(steps) * side
+	for _k in range(steps):
+		var smp: PackedVector3Array = w["samples"]
+		w["heading"] = float(w["heading"]) + dh * 0.5
+		var p := smp[smp.size() - 1] + _dir(w["heading"]) * STEP
+		p.y = smp[smp.size() - 1].y + grade * STEP
+		w["heading"] = float(w["heading"]) + dh * 0.5
+		_push(w, p, kind, width, 0.0)
+
+
 static func _tw_run(w: Dictionary, rng: RandomNumberGenerator, t: String, m: int, d: int) -> void:
 	var lw := T_LANE_W - 0.15 * float(d)
 	match t:
@@ -1023,7 +1058,7 @@ static func _tw_run(w: Dictionary, rng: RandomNumberGenerator, t: String, m: int
 			var top: float = (w["samples"] as PackedVector3Array)[(w["samples"] as PackedVector3Array).size() - 1].y
 			_tw_push(w, Kind.GAP, 0.0, 0.0)
 			_tw_push(w, Kind.GAP, 0.0, -LAND_DROP)
-			_tw_seg_run(w, 4, Kind.LAND, lw + 1.6, 0.0)
+			_tw_seg_run(w, 4, Kind.LAND, lw + 0.3, 0.0)
 			_tw_seg_run(w, maxi(2, m - 14), Kind.RAMP, lw, 0.14)
 		"escalon":
 			_tw_seg_run(w, 6, Kind.RAMP, lw, 0.1)
@@ -1031,14 +1066,24 @@ static func _tw_run(w: Dictionary, rng: RandomNumberGenerator, t: String, m: int
 			(w["hops"] as Array).append((w["kinds"] as PackedInt32Array).size())
 			_tw_seg_run(w, maxi(3, m - 7), Kind.RAMP, lw, 0.12)
 		"viga":
-			_tw_seg_run(w, m, Kind.BEAM, 3.6 - 0.12 * float(d), 0.11)
+			_tw_seg_run(w, 3, Kind.RAMP, lw, 0.06) # entrada corta para alinearse
+			_tw_seg_run(w, m - 3, Kind.BEAM, 3.1 - 0.05 * float(d), 0.11)
+		"viga_curva":
+			# Viga angosta que dobla: hay que girar sin salirse
+			var bw := 3.3 - 0.05 * float(d)
+			_tw_seg_run(w, 3, Kind.RAMP, lw, 0.06)
+			_tw_seg_run(w, 4, Kind.BEAM, bw, 0.1)
+			var sd := 1.0 if rng.randf() < 0.5 else -1.0
+			_tw_arc_grade(w, rng.randf_range(12.0, 16.0), rng.randf_range(35.0, 55.0), sd, Kind.BEAM, bw, 0.08)
+			_tw_arc_grade(w, rng.randf_range(12.0, 16.0), rng.randf_range(35.0, 55.0), -sd, Kind.BEAM, bw, 0.08)
+			_tw_seg_run(w, 3, Kind.BEAM, bw, 0.08)
 		"tablones":
 			var k := 0
 			while k + 5 <= m:
-				_tw_seg_run(w, 4, Kind.PLANK, 4.4 - 0.12 * float(d), 0.17)
+				_tw_seg_run(w, 4, Kind.PLANK, 3.3 - 0.06 * float(d), 0.17)
 				_tw_push(w, Kind.PGAP, 0.0, -PLANK_DROP)
 				k += 5
-			_tw_seg_run(w, maxi(2, m - k), Kind.PLANK, 4.4 - 0.12 * float(d), 0.12)
+			_tw_seg_run(w, maxi(2, m - k), Kind.PLANK, 3.3 - 0.06 * float(d), 0.12)
 		"bajada":
 			_tw_seg_run(w, m, Kind.RAMP, lw, -rng.randf_range(0.1, 0.16))
 		"caida":
