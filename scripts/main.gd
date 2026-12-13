@@ -247,7 +247,7 @@ func _init_racers() -> void:
 
 
 const GARAGE_SAVE_PATH := "user://garage.cfg"
-const GARAGE_KEYS := ["body", "secondary", "neon", "rim", "style", "wheels", "accessory", "finish", "livery"]
+const GARAGE_KEYS := ["body", "secondary", "neon", "rim", "style", "wheels", "accessory", "finish", "livery", "parts"]
 
 
 # Guarda el diseño de los carros de los jugadores (P1 y P2) para que no se pierda al cerrar el juego.
@@ -294,7 +294,8 @@ func _apply_appearance_to_racer(idx: int) -> void:
 		int(app.get("wheels", 0)) as CarVisualBase.WheelStyle,
 		int(app.get("accessory", 0)) as CarVisualBase.RoofAccessory,
 		int(app.get("finish", 0)),
-		int(app.get("livery", 0))
+		int(app.get("livery", 0)),
+		int(app.get("parts", 0))
 	)
 
 

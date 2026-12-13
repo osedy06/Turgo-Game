@@ -50,6 +50,7 @@ var _garage_slot_btns: Array[Button] = []
 var _garage_style_btns: Array[Button] = []
 var _garage_wheel_btns: Array[Button] = []
 var _garage_acc_btns: Array[Button] = []
+var _garage_part_btns: Array = [] # piezas de tuneo (botones de encender/apagar)
 var _garage_opt_btns: Dictionary = {} # "finish"/"livery" -> Array[Button]
 var _garage_stat_bars: Array[ProgressBar] = []
 var _garage_perk_lbl: Label
@@ -246,6 +247,9 @@ func sync_garage_state(slot_index: int, appearance: Dictionary) -> void:
 		var btns: Array = _garage_opt_btns[key]
 		for i in range(btns.size()):
 			(btns[i] as Button).add_theme_stylebox_override("normal", _toggle_style(i == sel, Color("#a855f7")))
+	var parts_mask: int = int(_garage_state.get("parts", 0))
+	for i in range(_garage_part_btns.size()):
+		(_garage_part_btns[i] as Button).add_theme_stylebox_override("normal", _toggle_style((parts_mask & (1 << i)) != 0, Color("#f97316")))
 	_update_garage_class_card(st_idx)
 
 
@@ -2199,6 +2203,32 @@ func _build_garage_panel() -> void:
 	_add_garage_option_row(gv, "ACABADO DE PINTURA", "finish", ["✨ Brillante", "💎 Metálico", "🌑 Mate", "🪞 Cromo"])
 	_add_garage_option_row(gv, "VINILO / DISEÑO", "livery", ["Liso", "Doble franja", "Dos tonos", "Cuadros", "Rayo"])
 
+	# Piezas de tuneo (modeladas en Blender): se encienden y apagan, se pueden combinar
+	gv.add_child(_make_label("PIEZAS DE TUNEO (combínalas)", 12, Color("#94a3b8")))
+	var part_names := ["⚙ Compresor", "🪽 Alerón GT", "💡 Barra luces", "🚧 Defensa", "🔥 Escapes", "◎ Rines"]
+	_garage_part_btns.clear()
+	var part_rows: Array = []
+	for r in range(2):
+		var prow := HBoxContainer.new()
+		prow.add_theme_constant_override("separation", 6)
+		gv.add_child(prow)
+		part_rows.append(prow)
+	for i in range(part_names.size()):
+		var pb := Button.new()
+		pb.text = part_names[i]
+		pb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		pb.custom_minimum_size = Vector2(0, 34)
+		pb.add_theme_font_size_override("font_size", 12)
+		pb.add_theme_color_override("font_color", Color.WHITE)
+		var bit := 1 << i
+		pb.pressed.connect(func():
+			_garage_state["parts"] = int(_garage_state.get("parts", 0)) ^ bit
+			sync_garage_state(_garage_active_slot, _garage_state)
+			garage_appearance_changed.emit(_garage_active_slot, _garage_state)
+		)
+		(part_rows[i / 3] as HBoxContainer).add_child(pb)
+		_garage_part_btns.append(pb)
+
 	# Color swatch rows
 	var body_palette: Array[Color] = [
 		Color("#ff4d2e"), Color("#38bdf8"), Color("#facc15"), Color("#a855f7"),
@@ -2239,6 +2269,7 @@ func _build_garage_panel() -> void:
 		_garage_state["accessory"] = randi() % 4
 		_garage_state["finish"] = randi() % 4
 		_garage_state["livery"] = randi() % 5
+		_garage_state["parts"] = randi() % 64
 		sync_garage_state(_garage_active_slot, _garage_state)
 		garage_appearance_changed.emit(_garage_active_slot, _garage_state)
 	)

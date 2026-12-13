@@ -112,6 +112,68 @@ enum RoofAccessory {
 		livery = value
 		_apply_colors()
 
+# Piezas de tuneo modeladas en Blender (assets/blender/build_tuning_parts.py).
+# Máscara de bits: 1 compresor, 2 alerón GT, 4 barra de luces, 8 defensa, 16 escapes, 32 rines.
+@export_flags("Compresor", "Aleron GT", "Barra de luces", "Defensa", "Escapes", "Rines") var tuning_parts: int = 0:
+	set(value):
+		tuning_parts = value
+		_apply_tuning_parts()
+
+const PART_BLOWER := 1
+const PART_WING := 2
+const PART_LIGHTBAR := 4
+const PART_BULLBAR := 8
+const PART_EXHAUST := 16
+const PART_RIMS := 32
+const PART_GLB := {
+	PART_BLOWER: "res://assets/cars/parts/blower.glb",
+	PART_WING: "res://assets/cars/parts/gt_wing.glb",
+	PART_LIGHTBAR: "res://assets/cars/parts/light_bar.glb",
+	PART_BULLBAR: "res://assets/cars/parts/bullbar.glb",
+}
+const EXHAUST_GLB_L := "res://assets/cars/parts/side_exhaust_l.glb"
+const EXHAUST_GLB_R := "res://assets/cars/parts/side_exhaust_r.glb"
+const RIM_GLB := "res://assets/cars/parts/rim_tuner.glb"
+# Anclaje de cada pieza por carrocería: [posición (espacio del modelo), escala].
+# Escapes: posición del lado derecho (el izquierdo se espeja en x).
+const STYLE_PART_ANCHORS := {
+	BodyStyle.SPORT: {
+		PART_BLOWER: [Vector3(0.0, 0.72, -0.92), 1.0],
+		PART_WING: [Vector3(0.0, 0.84, 1.36), 1.0],
+		PART_LIGHTBAR: [Vector3(0.0, 1.02, -0.1), 0.9],
+		PART_BULLBAR: [Vector3(0.0, 0.0, -1.66), 0.85],
+		PART_EXHAUST: [Vector3(0.95, 0.3, 0.0), 1.0],
+	},
+	BodyStyle.MUSCLE_V8: {
+		PART_BLOWER: [Vector3(0.0, 0.86, -0.9), 1.08],
+		PART_WING: [Vector3(0.0, 0.9, 1.36), 1.0],
+		PART_LIGHTBAR: [Vector3(0.0, 1.22, -0.04), 0.95],
+		PART_BULLBAR: [Vector3(0.0, 0.0, -1.72), 0.9],
+		PART_EXHAUST: [Vector3(0.9, 0.32, 0.0), 1.0],
+	},
+	BodyStyle.FORMULA: {
+		PART_BLOWER: [Vector3(0.0, 0.92, 0.95), 0.85],
+		PART_WING: [Vector3(0.0, 1.0, 1.55), 1.05],
+		PART_LIGHTBAR: [Vector3(0.0, 1.06, 0.55), 0.7],
+		PART_BULLBAR: [Vector3(0.0, 0.0, -1.9), 0.8],
+		PART_EXHAUST: [Vector3(0.78, 0.36, -0.02), 0.9],
+	},
+	BodyStyle.OFFROAD: {
+		PART_BLOWER: [Vector3(0.0, 1.05, -0.92), 1.1],
+		PART_WING: [Vector3(0.0, 1.06, 1.3), 0.95],
+		PART_LIGHTBAR: [Vector3(0.0, 1.62, -0.12), 1.0],
+		PART_BULLBAR: [Vector3(0.0, 0.18, -1.74), 1.0],
+		PART_EXHAUST: [Vector3(0.95, 0.48, 0.0), 1.0],
+	},
+	BodyStyle.MONSTER_3D: {
+		PART_BLOWER: [Vector3(0.0, 1.07, -0.9), 1.35],
+		PART_WING: [Vector3(0.0, 1.06, 1.28), 0.95],
+		PART_LIGHTBAR: [Vector3(0.0, 1.46, -0.04), 1.0],
+		PART_BULLBAR: [Vector3(0.0, 0.3, -1.74), 1.0],
+		PART_EXHAUST: [Vector3(0.98, 0.62, 0.0), 1.0],
+	},
+}
+
 const PAINT_SHADER_CODE := """
 shader_type spatial;
 uniform vec4 body_col : source_color = vec4(1.0, 0.3, 0.2, 1.0);
@@ -398,6 +460,7 @@ func _apply_style() -> void:
 		_acc_turbo.visible = (roof_accessory == RoofAccessory.TURBO_JET)
 	if is_instance_valid(_acc_crown):
 		_acc_crown.visible = (roof_accessory == RoofAccessory.CROWN)
+	_apply_tuning_parts()
 
 	var lift_y := 0.0
 	match body_style:
@@ -692,9 +755,92 @@ func _ensure_glb_loaded(style: BodyStyle) -> Dictionary:
 		"wheel_pivots": pivots,
 		"wheel_meshes": meshes,
 		"underglow": ug,
+		"parts": _build_tuning_parts(style, bp, meshes),
 	}
 	_glb_entries[style] = entry
 	return entry
+
+
+func _instance_part(path: String) -> Node3D:
+	if not ResourceLoader.exists(path):
+		return null
+	var packed := load(path) as PackedScene
+	if packed == null:
+		return null
+	var inst := packed.instantiate() as Node3D
+	_override_glb_materials(inst)
+	for mi in inst.find_children("*", "MeshInstance3D", true, false):
+		(mi as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	return inst
+
+
+# Crea (ocultas) las piezas de tuneo de una carrocería; devuelve {bit: [nodos]}.
+func _build_tuning_parts(style: BodyStyle, bp: Node3D, wheel_meshes: Array[Node3D]) -> Dictionary:
+	var out := {}
+	var anchors: Dictionary = STYLE_PART_ANCHORS.get(style, STYLE_PART_ANCHORS[BodyStyle.SPORT])
+	for bit in PART_GLB.keys():
+		var inst := _instance_part(PART_GLB[bit])
+		if inst == null or not anchors.has(bit):
+			continue
+		var a: Array = anchors[bit]
+		inst.position = a[0]
+		inst.scale = Vector3.ONE * float(a[1])
+		inst.visible = false
+		bp.add_child(inst)
+		out[bit] = [inst]
+	if anchors.has(PART_EXHAUST):
+		var ea: Array = anchors[PART_EXHAUST]
+		var ep: Vector3 = ea[0]
+		var nodes: Array = []
+		for sx in [-1.0, 1.0]:
+			var inst := _instance_part(EXHAUST_GLB_R if sx > 0.0 else EXHAUST_GLB_L)
+			if inst == null:
+				continue
+			inst.position = Vector3(ep.x * sx, ep.y, ep.z)
+			inst.scale = Vector3.ONE * float(ea[1])
+			inst.visible = false
+			bp.add_child(inst)
+			nodes.append(inst)
+		out[PART_EXHAUST] = nodes
+	var rims: Array = []
+	for w in wheel_meshes:
+		var mi := w as MeshInstance3D
+		if mi == null or mi.mesh == null:
+			continue
+		var bb := mi.get_aabb()
+		var center := bb.get_center()
+		# Eje del rin = lado de afuera del carro expresado en el espacio local de la rueda
+		# (las mallas de las ruedas vienen giradas distinto según el lado).
+		var outward := 1.0 if w.name.ends_with("R") else -1.0
+		var axis := (w.transform.basis.inverse() * Vector3(outward, 0.0, 0.0)).normalized()
+		var half_w := absf(axis.x) * bb.size.x * 0.5 + absf(axis.y) * bb.size.y * 0.5 + absf(axis.z) * bb.size.z * 0.5
+		var dims := [bb.size.x, bb.size.y, bb.size.z]
+		dims.sort()
+		var radius: float = dims[2] * 0.5
+		var inst := _instance_part(RIM_GLB)
+		if inst == null:
+			continue
+		var up := Vector3.UP if absf(axis.y) < 0.9 else Vector3.FORWARD
+		var zb := axis.cross(up).normalized()
+		var yb := zb.cross(axis).normalized()
+		inst.transform = Transform3D(Basis(axis, yb, zb).scaled(Vector3.ONE * radius * 0.68), center + axis * (half_w + 0.012))
+		inst.visible = false
+		w.add_child(inst)
+		rims.append(inst)
+	out[PART_RIMS] = rims
+	return out
+
+
+func _apply_tuning_parts() -> void:
+	if not _built:
+		return
+	for st_key in _glb_entries.keys():
+		var parts: Dictionary = _glb_entries[st_key].get("parts", {})
+		for bit in parts.keys():
+			var on := (tuning_parts & int(bit)) != 0
+			for n in parts[bit]:
+				if is_instance_valid(n):
+					n.visible = on
 
 
 func _override_glb_materials(node: Node) -> void:
@@ -720,6 +866,12 @@ func _override_glb_materials(node: Node) -> void:
 					mi.set_surface_override_material(s_idx, _mat_window)
 				elif mname.begins_with("Mat_Brake"):
 					mi.set_surface_override_material(s_idx, _mat_brakelight)
+				elif mname.begins_with("Mat_Chrome"):
+					mi.set_surface_override_material(s_idx, _mat_chrome)
+				elif mname.begins_with("Mat_Dark"):
+					mi.set_surface_override_material(s_idx, _mat_dark)
+				elif mname.begins_with("Mat_Light"):
+					mi.set_surface_override_material(s_idx, _mat_headlight)
 	for ch in node.get_children():
 		_override_glb_materials(ch)
 

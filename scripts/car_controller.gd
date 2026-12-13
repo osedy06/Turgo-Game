@@ -191,7 +191,8 @@ func apply_full_appearance(
 	w_style: CarVisualBase.WheelStyle = CarVisualBase.WheelStyle.SPORT,
 	accessory: CarVisualBase.RoofAccessory = CarVisualBase.RoofAccessory.NONE,
 	finish: int = 0,
-	livery_id: int = 0
+	livery_id: int = 0,
+	parts: int = 0
 ) -> void:
 	car_color = main_col
 	apply_class_stats(style)
@@ -199,6 +200,7 @@ func apply_full_appearance(
 		car_visual.apply_palette(main_col, stripe_col, neon_col, rim_col, style, w_style, accessory)
 		car_visual.paint_finish = finish
 		car_visual.livery = livery_id
+		car_visual.tuning_parts = parts
 
 
 func apply_class_stats(style: CarVisualBase.BodyStyle) -> void:
