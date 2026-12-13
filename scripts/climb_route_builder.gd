@@ -884,7 +884,8 @@ static func _build_piece_mesh(p: TrackPiece, samples: PackedVector3Array, kinds:
 # o bajan (bajadas, caídas), unidos por plataformas de esquina (90° o vuelta en U) dentro
 # de una huella chica: la ruta se apila hacia arriba. Muchos tramos tienen un segundo
 # carril al lado (saltos o vigas) que llega a la misma esquina.
-const T_HALF := 48.0 # la torre ocupa como máximo un cuadrado de 96 m
+const T_HALF := 40.0 # cada torre del campo de obra ocupa como máximo un cuadrado de 80 m
+const FIELD_HALF := 170.0 # el campo entero (varias torres unidas por vigas) cabe en 340 m
 const T_PAD_W := 11.5 # plataformas chicas: hay que frenar y girar con precisión
 const T_LANE_W := 4.6
 const T_ALT_OFF := 6.0
@@ -919,6 +920,14 @@ static func generate_tower(rng: RandomNumberGenerator, difficulty: int) -> Dicti
 	var ext_max := Vector2(0.0, -START_LEN)
 	var history: Array = [] # para retroceder cuando la torre queda encerrada
 	var iters := 0
+	# Campo de obra (imagen de Edu): la ruta sube enrollada en una torre unas cuantas esquinas
+	# y luego cruza por una viga larga y angosta (con un salto en medio) hasta la siguiente torre.
+	var hub_min := Vector2(0.0, -START_LEN)
+	var hub_max := Vector2(0.0, -START_LEN)
+	var hub_y0 := 0.0
+	var hub_corners := 0
+	var hub_goal := rng.randi_range(4, 6)
+	var hubs: Array = []
 	while (w["samples"] as PackedVector3Array)[(w["samples"] as PackedVector3Array).size() - 1].y < target_h and iters < 2500:
 		iters += 1
 		if stall >= 24:
@@ -936,6 +945,12 @@ static func generate_tower(rng: RandomNumberGenerator, difficulty: int) -> Dicti
 			spin = back[5]
 			checkpoints = back[6]
 			last_type = back[7]
+			hub_min = back[8]
+			hub_max = back[9]
+			hub_y0 = back[10]
+			hub_corners = back[11]
+			hub_goal = back[12]
+			hubs = back[13]
 			stall = 0
 			continue
 		var trial := w.duplicate(true)
@@ -952,6 +967,8 @@ static func generate_tower(rng: RandomNumberGenerator, difficulty: int) -> Dicti
 		var t: String = types[rng.randi_range(0, types.size() - 1)]
 		if last_type != "elevador" and rng.randf() < 0.62:
 			t = "elevador"
+		if hub_corners >= hub_goal and last_type != "travesia":
+			t = "travesia"
 		if t == last_type:
 			stall += 1
 			continue
@@ -974,14 +991,32 @@ static func generate_tower(rng: RandomNumberGenerator, difficulty: int) -> Dicti
 		var ok := true
 		var ss: PackedVector3Array = trial["samples"]
 		var ww: PackedFloat32Array = trial["widths"]
+		# Solo se comparan los pisos viejos que están a una altura parecida a la del tramo nuevo
+		var ty0 := INF
+		var ty1 := -INF
+		for i in range(from, ss.size()):
+			ty0 = minf(ty0, ss[i].y)
+			ty1 = maxf(ty1, ss[i].y)
+		var near: Array[int] = []
+		for k in range(0, maxi(0, occ.size() - 4)):
+			var oy: float = (occ[k][0] as Vector3).y
+			if oy > ty0 - T_CLEAR_Y and oy < ty1 + T_CLEAR_Y:
+				near.append(k)
 		for i in range(from, ss.size()):
 			# Huella máxima de la torre (y nada detrás de la salida)
-			if ss[i].z > -START_LEN + 2.0 or maxf(ext_max.x, ss[i].x) - minf(ext_min.x, ss[i].x) > 2.0 * T_HALF or maxf(ext_max.y, ss[i].z) - minf(ext_min.y, ss[i].z) > 2.0 * T_HALF:
+			if ss[i].z > -START_LEN + 2.0 or maxf(ext_max.x, ss[i].x) - minf(ext_min.x, ss[i].x) > 2.0 * FIELD_HALF or maxf(ext_max.y, ss[i].z) - minf(ext_min.y, ss[i].z) > 2.0 * FIELD_HALF:
+				ok = false
+				break
+			# Huella de la torre actual (la viga de cruce sale de ella a propósito)
+			if t != "travesia" and (maxf(hub_max.x, ss[i].x) - minf(hub_min.x, ss[i].x) > 2.0 * T_HALF or maxf(hub_max.y, ss[i].z) - minf(hub_min.y, ss[i].z) > 2.0 * T_HALF):
 				ok = false
 				break
 			var wi: float = ww[mini(i - 1, ww.size() - 1)]
 			var excl := 18 if i - from < 9 else 4
-			for k in range(0, maxi(0, occ.size() - excl)):
+			var klim := occ.size() - excl
+			for k in near:
+				if k >= klim:
+					break
 				var o: Array = occ[k]
 				var q: Vector3 = o[0]
 				if Vector2(ss[i].x - q.x, ss[i].z - q.z).length() < (wi + float(o[1])) * 0.5 + 1.0 and absf(ss[i].y - q.y) < T_CLEAR_Y:
@@ -989,6 +1024,12 @@ static func generate_tower(rng: RandomNumberGenerator, difficulty: int) -> Dicti
 					break
 			if not ok:
 				break
+		if ok and t == "travesia":
+			# La viga tiene que llevar lejos: la siguiente torre queda separada de esta
+			var hc := (hub_min + hub_max) * 0.5
+			var pe := ss[run_end - 1]
+			if Vector2(pe.x - hc.x, pe.z - hc.y).length() < T_HALF + 18.0:
+				ok = false
 		var lift_info := {}
 		if ok and t == "elevador":
 			# La columna de aire tiene que estar libre de pisos viejos de abajo a arriba
@@ -1026,7 +1067,7 @@ static func generate_tower(rng: RandomNumberGenerator, difficulty: int) -> Dicti
 							break
 					if alt.is_empty():
 						break
-		history.append([w, occ.duplicate(), ext_min, ext_max, corners, spin, checkpoints.duplicate(), last_type])
+		history.append([w, occ.duplicate(), ext_min, ext_max, corners, spin, checkpoints.duplicate(), last_type, hub_min, hub_max, hub_y0, hub_corners, hub_goal, hubs.duplicate(true)])
 		w = trial
 		for i in range(from, ss.size()):
 			occ.append([ss[i], float(ww[mini(i - 1, ww.size() - 1)])])
@@ -1050,10 +1091,26 @@ static func generate_tower(rng: RandomNumberGenerator, difficulty: int) -> Dicti
 			for q in (alt["samples"] as PackedVector3Array):
 				occ.insert(ins_at, [q, 4.4])
 				ins_at += 1
+		if t == "travesia":
+			hubs.append({"min": hub_min, "max": hub_max, "y0": hub_y0, "y1": y_start})
+			var pe2 := ss[run_end - 1]
+			hub_min = Vector2(pe2.x, pe2.z)
+			hub_max = hub_min
+			for i in range(run_end - 1, ss.size()):
+				hub_min = Vector2(minf(hub_min.x, ss[i].x), minf(hub_min.y, ss[i].z))
+				hub_max = Vector2(maxf(hub_max.x, ss[i].x), maxf(hub_max.y, ss[i].z))
+			hub_y0 = pe2.y
+			hub_corners = 0
+			hub_goal = rng.randi_range(4, 6)
+		else:
+			for i in range(from, ss.size()):
+				hub_min = Vector2(minf(hub_min.x, ss[i].x), minf(hub_min.y, ss[i].z))
+				hub_max = Vector2(maxf(hub_max.x, ss[i].x), maxf(hub_max.y, ss[i].z))
+			hub_corners += 1
 		corners += 1
 		if ang > 100.0:
 			spin = -spin
-		if corners % 2 == 0:
+		if corners % 2 == 0 or t == "travesia":
 			checkpoints.append(run_end + 3)
 		last_type = t
 		stall = 0
@@ -1085,7 +1142,8 @@ static func generate_tower(rng: RandomNumberGenerator, difficulty: int) -> Dicti
 	for c in checkpoints:
 		if c + 3 < n - END_RESERVE:
 			cps.append(c)
-	return {"samples": samples, "kinds": kinds, "widths": widths, "checkpoints": cps, "hops": w["hops"], "branches": branches, "tower": true}
+	hubs.append({"min": hub_min, "max": hub_max, "y0": hub_y0, "y1": samples[n - 1].y})
+	return {"samples": samples, "kinds": kinds, "widths": widths, "checkpoints": cps, "hops": w["hops"], "branches": branches, "tower": true, "hubs": hubs}
 
 
 static func _tw_push(w: Dictionary, kind: int, width: float, dy: float) -> void:
@@ -1171,6 +1229,17 @@ static func _tw_run(w: Dictionary, rng: RandomNumberGenerator, t: String, m: int
 			_tw_push(w, Kind.LIFTGAP, 0.0, 0.0)
 			_tw_seg_run(w, 6, Kind.CHECKPOINT, 9.0, 0.0)
 			_tw_seg_run(w, maxi(2, m - 15), Kind.RAMP, lw, 0.1)
+		"travesia":
+			# Viga I angosta entre dos torres, con un salto en medio
+			var bw := 2.9 - 0.05 * float(d)
+			_tw_seg_run(w, 3, Kind.RAMP, lw, 0.05)
+			_tw_seg_run(w, 9, Kind.BEAM, bw, 0.05)
+			_tw_seg_run(w, 4, Kind.FLAT, lw + 0.8, 0.03)
+			_tw_seg_run(w, 2, Kind.KICK, lw + 0.8, KICK_GRADE)
+			_tw_push(w, Kind.GAP, 0.0, 0.0)
+			_tw_push(w, Kind.GAP, 0.0, -LAND_DROP)
+			_tw_seg_run(w, 4, Kind.LAND, lw + 0.3, 0.0)
+			_tw_seg_run(w, 8, Kind.BEAM, bw, 0.05)
 		"caida":
 			_tw_seg_run(w, 6, Kind.RAMP, lw, 0.18)
 			_tw_push(w, Kind.DROPGAP, 0.0, -2.4)
@@ -1450,6 +1519,57 @@ static func build_tower_decor(route: Dictionary, rng: RandomNumberGenerator) -> 
 			# Base de andamio para que no parezca flotando
 			_put(by_piece, "andamio", Transform3D(Basis.from_scale(Vector3(a_sc * 1.4, a_sc * 1.4, a_sc * 1.4)), pos + Vector3(0.0, -a_h * 1.4, 0.0)))
 		y += rng.randf_range(26.0, 40.0)
+
+	# 4. Núcleo de cada torre del campo de obra: columna de contenedores apilados desde el
+	#    agua hasta arriba (girando un cuarto por piso) y una grúa en la punta
+	var cn_list := ["contenedor_a", "contenedor_b", "contenedor_c"]
+	var c_sc := edu_scale("contenedor_a", 13.0)
+	var c_h: float = (EDU_SIZES["contenedor_a"] as Vector3).y * c_sc
+	for hb in route.get("hubs", []):
+		var hmin: Vector2 = hb["min"]
+		var hmax: Vector2 = hb["max"]
+		var hc := Vector3((hmin.x + hmax.x) * 0.5, 0.0, (hmin.y + hmax.y) * 0.5)
+		var top := float(hb["y1"]) + 6.0
+		var yy := DECOR_BASE_Y
+		var lvl := 0
+		var last_ok := -INF
+		while yy < top:
+			var free := true
+			for q in pts:
+				if absf(q.y - (yy + c_h * 0.5)) < c_h * 0.5 + 3.0 and Vector2(q.x - hc.x, q.z - hc.z).length() < 9.5:
+					free = false
+					break
+			if free:
+				var cn: String = cn_list[(lvl + int(absf(hc.x))) % 3]
+				_put(by_piece, cn, Transform3D(Basis(Vector3.UP, PI * 0.5 * float(lvl % 2) + 0.08 * float(lvl % 3)).scaled(Vector3(c_sc, c_sc, c_sc)), hc + Vector3(0.0, yy, 0.0)))
+				last_ok = yy
+			yy += c_h
+			lvl += 1
+		if last_ok > -INF:
+			var g_sc := edu_scale("grua", 30.0)
+			var gy := last_ok + c_h
+			var g_free := true
+			for q in pts:
+				if q.y > gy - 2.0 and q.y < gy + 40.0 and Vector2(q.x - hc.x, q.z - hc.z).length() < 16.0:
+					g_free = false
+					break
+			if g_free:
+				_put(by_piece, "grua", Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(g_sc, g_sc, g_sc)), hc + Vector3(0.0, gy, 0.0)))
+
+	# 5. Loops y rampas de Edu flotando entre las torres (como en su imagen)
+	var deco_n := int(route.get("hubs", []).size()) * 2
+	for _k in range(deco_n):
+		var pos := Vector3(rng.randf_range(bmin.x - 30.0, bmax.x + 30.0), rng.randf_range(bmin.y, bmax.y), rng.randf_range(bmin.z - 30.0, bmax.z + 30.0))
+		var clear := true
+		for q in pts:
+			if (q - pos).length() < 34.0:
+				clear = false
+				break
+		if not clear:
+			continue
+		var piece: String = ["loop", "kicker", "loop", "plataforma_baranda"][rng.randi_range(0, 3)]
+		var sc5 := edu_scale(piece, 30.0 if piece == "loop" else 14.0)
+		_put(by_piece, piece, Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(sc5, sc5, sc5)), pos))
 
 	_edu_multimesh(root, by_piece)
 	return root
