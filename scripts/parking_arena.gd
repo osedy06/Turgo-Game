@@ -17,6 +17,7 @@ var _sites: Array = [] # {spot, entry:[{p,v}], exit:[{p,v}]}
 var _hop_points: Array[Vector3] = []
 var ring_radius := 45.0
 var ring_half_w := 4.5
+var road_samples := PackedVector3Array() # carretera del parqueo (circuito cerrado)
 var _bot_order: Dictionary = {}
 
 
@@ -153,9 +154,20 @@ func set_viewer(car: CarController) -> void:
 			sp.viewer = car
 
 
+func _nearest_road_idx(p: Vector3) -> int:
+	var best := 0
+	var bd := INF
+	for q in range(road_samples.size()):
+		var d := Vector2(road_samples[q].x - p.x, road_samples[q].z - p.z).length_squared() + absf(road_samples[q].y - p.y) * 4.0
+		if d < bd:
+			bd = d
+			best = q
+	return best
+
+
 func get_bot_route(car: CarController, from_spot: ParkingSpot, to_spot: ParkingSpot) -> Array:
 	# Ruta de puntos {p, v}: salida del sitio anterior (o desde donde está el carro),
-	# vuelta por el anillo flotante y entrada al siguiente reto.
+	# vuelta por la carretera (siempre hacia adelante) y entrada al siguiente reto.
 	var route: Array = []
 	var start := car.global_position if is_instance_valid(car) else Vector3.ZERO
 	var from_site: Dictionary = {}
@@ -168,56 +180,30 @@ func get_bot_route(car: CarController, from_spot: ParkingSpot, to_spot: ParkingS
 	if not from_site.is_empty():
 		route.append_array(from_site["exit"])
 		start = (from_site["exit"].back() as Dictionary)["p"]
-	else:
-		var flat := Vector2(start.x, start.z).length()
-		if flat < ring_radius - ring_half_w - 0.5:
-			# En la plaza o en un puente: salir por el puente más cercano
-			var a0 := _angle_of(start)
-			var best := 0.0
-			var best_d := 999.0
-			for k in range(4):
-				var sa := deg_to_rad(-45.0 - 90.0 * float(k))
-				var dd := absf(wrapf(sa - a0, -PI, PI))
-				if dd < best_d:
-					best_d = dd
-					best = sa
-			if flat < 10.0:
-				route.append({"p": _ring_point(best, 8.0), "v": 12.0})
-			route.append({"p": _ring_point(best, ring_radius - ring_half_w - 3.0), "v": 18.0})
-			route.append({"p": _ring_point(best, ring_radius), "v": 12.0})
-			start = _ring_point(best, ring_radius)
-	if to_site.is_empty():
+	if to_site.is_empty() or road_samples.is_empty():
 		return route
-	var target: Vector3 = (to_site["entry"][0] as Dictionary)["p"]
-	var a_s := _angle_of(start)
-	var a_t := _angle_of(target)
-	var da := wrapf(a_t - a_s, -PI, PI)
-	var steps := int(absf(da) / deg_to_rad(11.0))
-	for k in range(1, steps + 1):
-		route.append({"p": _ring_point(a_s + da * float(k) / float(steps + 1), ring_radius), "v": 20.0})
+	var rn := road_samples.size()
+	var a := _nearest_road_idx(start)
+	var b := int(to_site.get("attach", 0))
+	var k := 3
+	var steps := posmod(b - a, rn)
+	var off_road := Vector2(road_samples[a].x - start.x, road_samples[a].z - start.z).length() > ring_half_w + 3.0
+	if steps > rn - 20 or (off_road and from_site.is_empty()):
+		steps = 0 # ya está en la entrada (o adentro del reto): ir directo
+	while k < steps - 2:
+		route.append({"p": road_samples[(a + k) % rn], "v": 17.0})
+		k += 3
 	route.append_array(to_site["entry"])
 	return route
 
 
-func _angle_of(p: Vector3) -> float:
-	return atan2(p.x, -p.z)
-
-
-func _ring_point(a: float, r: float) -> Vector3:
-	return Vector3(sin(a) * r, 0.0, -cos(a) * r)
-
-
 func get_fall_respawn(car: CarController) -> Transform3D:
-	# Si te caes, vuelves al anillo a la altura de donde caíste, mirando hacia tu próximo puesto.
-	var a := _angle_of(car.global_position)
-	var p := _ring_point(a, ring_radius) + Vector3(0.0, 0.65, 0.0)
-	var tangent := Vector3(cos(a), 0.0, sin(a))
-	var nxt := get_next_spot_for(car)
-	if is_instance_valid(nxt):
-		var da := wrapf(_angle_of(nxt.global_position) - a, -PI, PI)
-		if da < 0.0:
-			tangent = -tangent
-	return Transform3D(Basis.looking_at(tangent, Vector3.UP), p)
+	# Si te caes, vuelves a la carretera en el punto más cercano, mirando hacia adelante.
+	if road_samples.is_empty():
+		return get_spawn_transform()
+	var i := _nearest_road_idx(car.global_position)
+	var f := RaceTrackBuilder.frame_at(road_samples, i)
+	return Transform3D(f.basis, f.origin + Vector3(0.0, 0.65, 0.0))
 
 
 func _box_at(builder: TrackPiece, xf: Transform3D, size: Vector3, mat: Material, collide: bool) -> void:

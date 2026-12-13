@@ -62,36 +62,72 @@ static func build(arena: ParkingArena, cars: Array[CarController], count: int, s
 	picks.assign(ground.slice(0, n_ground) + air.slice(0, n - n_ground))
 	_shuffle(picks, rng)
 
-	# Todo flota en el vacío: plaza central, 4 puentes, un anillo y los retos colgando del anillo.
-	# Si te caes, vuelves al anillo (ver ParkingArena.get_fall_respawn).
-	ring_radius = 32.0 if n <= 5 else 45.0
-	arena.ring_radius = ring_radius
+	# Carretera elevada sinuosa (la misma de Carrera) en circuito cerrado; los retos cuelgan
+	# a los lados. Si te caes, vuelves a la carretera (ver ParkingArena.get_fall_respawn).
+	# Se prueba con circuitos cada vez más grandes hasta que caben todos los retos
+	var road := PackedVector3Array()
+	var rn := 0
+	var found: Array = [] # [site, def, tmp_b, tmp_a, i]
+	var r0 := 64.0 if n <= 5 else 104.0
+	for grow in range(4):
+		for f in found:
+			(f[2] as Node).free()
+			(f[3] as Node).free()
+		found.clear()
+		road = _road_loop(rng, r0)
+		rn = road.size()
+		var placed: Array = [] # [Transform3D inverso, rect Rect2 (x, z)]
+		for i in range(n):
+			var base_idx := int((float(i) + 0.5) / float(n) * float(rn)) % rn
+			# Primero cerca de su lugar ideal; si no cabe, recorre toda la carretera buscando hueco
+			var tries: Array[int] = []
+			for attempt in range(22):
+				tries.append(posmod(base_idx + (attempt + 1) / 2 * 5 * (1 if attempt % 2 == 1 else -1), rn))
+			for k in range(0, rn, 6):
+				tries.append(posmod(base_idx + 55 + k, rn))
+			for ai in tries:
+				var site := _site_frame(road, ai)
+				var tmp_b := TrackPiece.new()
+				var tmp_a := ParkingArena.new()
+				var def := _build_site(tmp_b, tmp_a, site, picks[i], rng)
+				var rect := Rect2(-11.0, float(def["far_z"]) - 15.0, SIDE_OUT + RETURN_HALF_W + 12.0, -float(def["far_z"]) + 16.0)
+				if _site_fits(road, ai, site, rect, placed):
+					placed.append([site.affine_inverse(), rect, site])
+					def["attach"] = ai
+					found.append([site, def, tmp_b, tmp_a, i])
+					break
+				tmp_b.free()
+				tmp_a.free()
+		if found.size() >= n:
+			break
+		r0 *= 1.22
+	found.sort_custom(func(x, y): return int(x[1]["attach"]) < int(y[1]["attach"]))
+
+	arena.road_samples = road
 	arena.ring_half_w = RING_HALF_W
-	var plaza := _mat("plaza")
-	_box(builder, Transform3D(Basis.IDENTITY, Vector3(0.0, -0.35, 0.0)), Vector3(PLAZA_HALF * 2.0, 0.7, PLAZA_HALF * 2.0), plaza, true)
-	_box(builder, Transform3D(Basis(Vector3.UP, PI / 4.0), Vector3(0.0, -0.36, 0.0)), Vector3(PLAZA_HALF * 2.0, 0.7, PLAZA_HALF * 2.0), plaza, true)
-	_box(builder, Transform3D(Basis.IDENTITY, Vector3(0.0, -2.2, 0.0)), Vector3(PLAZA_HALF * 1.6, 3.0, PLAZA_HALF * 1.6), _mat("side"), false)
-	VisualProps.spawn_glb(arena, "inflatable_arch", Vector3.ZERO, Vector3.ZERO, Vector3(0.7, 0.7, 0.7))
-	var spoke_len := ring_radius - RING_HALF_W + 1.0 - (PLAZA_HALF - 1.0)
-	for k in range(4):
-		var b := Basis(Vector3.UP, deg_to_rad(45.0 + 90.0 * k))
-		var mid := PLAZA_HALF - 1.0 + spoke_len * 0.5
-		_box(builder, Transform3D(b, b * Vector3(0.0, -0.35, -mid)), Vector3(SPOKE_W, 0.7, spoke_len), _mat("road"), true)
-		var nseg := int(spoke_len / 2.0)
-		for q in range(nseg):
-			var zq := PLAZA_HALF - 1.0 + (float(q) + 0.5) * spoke_len / float(nseg)
-			for sx in [-1.0, 1.0]:
-				_box(builder, Transform3D(b, b * Vector3(sx * (SPOKE_W * 0.5 - 0.35), 0.015, -zq)), Vector3(0.7, 0.03, spoke_len / float(nseg)), _mat("curb_r" if q % 2 == 0 else "curb_w"), false)
-	_build_ring(builder, ring_radius, RING_HALF_W)
+	var saved_w := RaceTrackBuilder.custom_widths
+	var saved_g := RaceTrackBuilder.gap_flags
+	var cw := PackedFloat32Array()
+	cw.resize(rn)
+	cw.fill(RING_HALF_W * 2.0)
+	RaceTrackBuilder.custom_widths = cw
+	RaceTrackBuilder.gap_flags = PackedByteArray()
+	for seg in RaceTrackBuilder.build_segments(road, true, null):
+		arena.add_child(seg)
+	RaceTrackBuilder.custom_widths = saved_w
+	RaceTrackBuilder.gap_flags = saved_g
 
 	arena._sites.clear()
 	arena._hop_points.clear()
-	var ro := ring_radius + RING_HALF_W
-	for i in range(n):
-		var ang := TAU * float(i) / float(n)
-		var site := Transform3D(Basis(Vector3.UP, -ang), Vector3.ZERO)
-		site = site * Transform3D(Basis.IDENTITY, Vector3(0.0, 0.0, -ro))
-		var def := _build_site(builder, arena, site, picks[i], rng)
+	var built := 0
+	for f in found:
+		var site: Transform3D = f[0]
+		var def: Dictionary = f[1]
+		var i: int = f[4]
+		_adopt(f[2], builder)
+		_adopt(f[3], arena)
+		built += 1
+		var ang := float(def["attach"])
 		var far_z: float = def["far_z"]
 		var tint := Color.from_hsv(float(i) / float(n), 0.75, 1.0)
 		# Piso flotante de las partes a nivel 0 del reto
@@ -115,7 +151,7 @@ static func build(arena: ParkingArena, cars: Array[CarController], count: int, s
 		arena.add_child(back)
 		# Puesto
 		var sp := ParkingSpot.new()
-		sp.spot_name = "%d. %s" % [i + 1, SITE_NAMES.get(picks[i], picks[i])]
+		sp.spot_name = "%d. %s" % [built, SITE_NAMES.get(picks[i], picks[i])]
 		sp.points_value = 0
 		sp.bay_w = BAY_W
 		sp.bay_l = BAY_L
@@ -140,7 +176,7 @@ static func build(arena: ParkingArena, cars: Array[CarController], count: int, s
 		exit_pts.append({"p": site * Vector3(SIDE_OUT, 0.0, tz0 * 0.5), "v": 22.0})
 		exit_pts.append({"p": site * Vector3(SIDE_OUT, 0.0, -2.0), "v": 12.0})
 		exit_pts.append({"p": site * Vector3(SIDE_OUT, 0.0, RING_HALF_W), "v": 10.0})
-		arena._sites.append({"spot": sp, "entry": entry, "exit": exit_pts, "ang": ang})
+		arena._sites.append({"spot": sp, "entry": entry, "exit": exit_pts, "ang": ang, "attach": int(def["attach"])})
 		for hp in def.get("hops", []):
 			arena._hop_points.append(site * (hp as Vector3))
 		# Arco de entrada con el nombre del sitio
@@ -159,11 +195,105 @@ static func build(arena: ParkingArena, cars: Array[CarController], count: int, s
 		lbl.position = site * Vector3(0.0, 7.0, -0.6)
 		arena.add_child(lbl)
 
-	# Salidas: en la plaza, mirando hacia los 4 puentes
+	arena.spots_per_player = arena.spots.size()
+	# Salidas: sobre la carretera, en fila, mirando hacia adelante
 	arena._own_spawns.clear()
 	for k in range(cars.size()):
-		var b := Basis(Vector3.UP, deg_to_rad(45.0 + 90.0 * k))
-		arena._own_spawns.append(Transform3D(b, b * Vector3(0.0, 0.65, -7.0)))
+		var f := RaceTrackBuilder.frame_at(road, 4 + k * 4)
+		var lane := -2.0 if k % 2 == 0 else 2.0
+		arena._own_spawns.append(Transform3D(f.basis, f.origin + f.basis.x * lane + Vector3(0.0, 0.65, 0.0)))
+
+
+static func _road_loop(rng: RandomNumberGenerator, r0: float) -> PackedVector3Array:
+	# Circuito cerrado que ondula (horquillas suaves y eses) con lomas bajas
+	for attempt in range(12):
+		var jit := lerpf(0.26, 0.08, float(attempt) / 11.0)
+		var k1 := float(rng.randi_range(2, 3))
+		var k2 := float(rng.randi_range(4, 6))
+		var p1 := rng.randf_range(0.0, TAU)
+		var p2 := rng.randf_range(0.0, TAU)
+		var p3 := rng.randf_range(0.0, TAU)
+		var dense := PackedVector3Array()
+		for q in range(721):
+			var th := TAU * float(q) / 720.0
+			var r := r0 * (1.0 + jit * (0.6 * sin(k1 * th + p1) + 0.4 * sin(k2 * th + p2)))
+			dense.append(Vector3(sin(th) * r, 0.0 * p3, -cos(th) * r)) # plana: los retos se enganchan a nivel
+		# Re-muestrear cada 2 m
+		var out := PackedVector3Array([dense[0]])
+		var acc := 0.0
+		for q in range(1, dense.size()):
+			var seg := dense[q] - dense[q - 1]
+			var l := seg.length()
+			var t0 := 0.0
+			while acc + (l - t0) >= RaceTrackBuilder.SAMPLE_STEP:
+				t0 += RaceTrackBuilder.SAMPLE_STEP - acc
+				acc = 0.0
+				out.append(dense[q - 1] + seg * (t0 / l))
+			acc += l - t0
+		if RaceTrackBuilder.min_turn_radius(out) >= 16.0:
+			return out
+	var fb := PackedVector3Array()
+	for q in range(int(TAU * r0 / 2.0) + 1):
+		var th := TAU * float(q) / (TAU * r0 / 2.0)
+		fb.append(Vector3(sin(th) * r0, 0.0, -cos(th) * r0))
+	return fb
+
+
+static func _site_frame(road: PackedVector3Array, i: int) -> Transform3D:
+	# Sitio a la orilla de afuera de la carretera: su -Z apunta hacia afuera del circuito
+	var f := RaceTrackBuilder.frame_at(road, i)
+	var out := f.basis.x
+	var flat := Vector3(f.origin.x, 0.0, f.origin.z)
+	if out.dot(flat) < 0.0:
+		out = -out
+	var z := -out
+	var x := Vector3.UP.cross(z).normalized()
+	return Transform3D(Basis(x, Vector3.UP, z), f.origin + out * RING_HALF_W)
+
+
+static func _site_fits(road: PackedVector3Array, ai: int, site: Transform3D, rect: Rect2, placed: Array) -> bool:
+	var inv := site.affine_inverse()
+	var rn := road.size()
+	# La carretera propia corre por z = +RING_HALF_W: solo choca si se mete dentro del reto
+	var rr := Rect2(rect.position, Vector2(rect.size.x, minf(rect.end.y, -2.5) - rect.position.y)).grow(RING_HALF_W + 1.5)
+	for q in range(rn):
+		var dq: int = mini(absi(q - ai), rn - absi(q - ai))
+		if dq < 9:
+			continue
+		var lp := inv * road[q]
+		if rr.has_point(Vector2(lp.x, lp.z)):
+			return false
+	# Contra los sitios ya puestos (en ambos sentidos)
+	for pl in placed:
+		var pinv: Transform3D = pl[0]
+		var prect: Rect2 = pl[1]
+		var psite: Transform3D = pl[2]
+		for pair in [[site, rect, pinv, prect], [psite, prect, inv, rect]]:
+			var sa: Transform3D = pair[0]
+			var ra: Rect2 = pair[1]
+			var ib: Transform3D = pair[2]
+			var rb: Rect2 = (pair[3] as Rect2).grow(2.0)
+			var x := ra.position.x
+			while x <= ra.end.x:
+				var z := ra.position.y
+				while z <= ra.end.y:
+					var lp2 := ib * (sa * Vector3(x, 0.0, z))
+					if rb.has_point(Vector2(lp2.x, lp2.z)):
+						return false
+					z += 4.0
+				x += 4.0
+	return true
+
+
+static func _adopt(from: Node, to: Node) -> void:
+	# Pasa los nodos construidos en un sitio de prueba a su lugar definitivo
+	for child in from.get_children():
+		from.remove_child(child)
+		to.add_child(child)
+	if from is TrackPiece and to is TrackPiece:
+		(to as TrackPiece)._all_meshes.append_array((from as TrackPiece)._all_meshes)
+		(to as TrackPiece)._all_colliders.append_array((from as TrackPiece)._all_colliders)
+	from.free()
 
 
 static func _build_ring(b: TrackPiece, r: float, hw: float) -> void:

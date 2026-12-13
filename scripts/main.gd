@@ -28,7 +28,7 @@ const CAR_SCENE: PackedScene = preload("res://scenes/car.tscn")
 const MAX_ROUNDS := 5
 const PARKING_START_TIME := 68.0
 const PARKING_TIME_BASE := 70.0
-const PARKING_TIME_PER_SPOT := 26.0
+const PARKING_TIME_PER_SPOT := 34.0
 const PARKING_OWN_POINTS: Array[int] = [150, 100, 60, 30]
 const PARKING_OWN_PARTIAL_PTS := 20 # por puesto, si se acaba el tiempo sin terminar
 const FINISH_POINTS: Array[int] = [150, 100, 60, 30]
@@ -2333,7 +2333,7 @@ func _refresh_scenic_island_clearance() -> void:
 
 		if is_instance_valid(parking_arena):
 			# Las pistas flotantes del parqueo llegan hasta ~150 m del centro
-			if ipos.length() < 195.0:
+			if ipos.length() < 260.0:
 				blocked = true
 		elif is_instance_valid(collapse_arena):
 			# Keep clear of the Final Collapse Island footprint
