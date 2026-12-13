@@ -768,7 +768,7 @@ func get_launch_config() -> Dictionary:
 		"mode": lobby_mode,
 		"length": 24,
 		"tracks": 3,
-		"style": "circuit",
+		"style": "sprint", # Carrera = solo punto A → B (INICIO y META), nunca circuito con vueltas
 		"gearbox": _gearbox,
 		"route": "climb",
 		"park_count": _park_count,

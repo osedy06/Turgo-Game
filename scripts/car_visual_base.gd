@@ -338,6 +338,7 @@ var _glb_root: Node3D
 var _glb_body_pivot: Node3D
 var _glb_wheel_pivots: Array[Node3D] = []
 var _glb_wheel_meshes: Array[Node3D] = []
+var _glb_wheel_spinners: Array = []
 var _mat_accent_paint: StandardMaterial3D
 var _acc_holder: Node3D
 
@@ -436,7 +437,7 @@ func set_wheel_visuals(steer_angle: float, spin_delta: float) -> void:
 	for i in range(mini(2, _glb_wheel_pivots.size())):
 		if is_instance_valid(_glb_wheel_pivots[i]):
 			_glb_wheel_pivots[i].rotation.y = steer_angle
-	for w in _glb_wheel_meshes:
+	for w in (_glb_wheel_spinners if not _glb_wheel_spinners.is_empty() else _glb_wheel_meshes):
 		if is_instance_valid(w):
 			w.rotate_x(spin_delta)
 
@@ -528,6 +529,7 @@ func _apply_style() -> void:
 		_glb_body_pivot = active_entry["body_pivot"]
 		_glb_wheel_pivots = active_entry["wheel_pivots"]
 		_glb_wheel_meshes = active_entry["wheel_meshes"]
+		_glb_wheel_spinners = active_entry.get("wheel_spinners", [])
 		var ug: MeshInstance3D = active_entry.get("underglow", null)
 		if is_instance_valid(ug):
 			ug.visible = show_underglow
@@ -566,6 +568,7 @@ func _apply_style() -> void:
 		_glb_body_pivot = null
 		_glb_wheel_pivots = []
 		_glb_wheel_meshes = []
+		_glb_wheel_spinners = []
 		if is_instance_valid(_acc_holder) and is_instance_valid(body_pivot):
 			if _acc_holder.get_parent() != body_pivot:
 				if _acc_holder.get_parent():
@@ -866,6 +869,7 @@ func _ensure_glb_loaded(style: BodyStyle) -> Dictionary:
 
 	var pivots: Array[Node3D] = []
 	var meshes: Array[Node3D] = []
+	var spinners: Array[Node3D] = []
 	var wheel_names: Array[String] = ["Wheel_FL", "Wheel_FR", "Wheel_RL", "Wheel_RR"]
 	for wname in wheel_names:
 		var wnode := inst.find_child(wname, true, false) as Node3D
@@ -878,9 +882,22 @@ func _ensure_glb_loaded(style: BodyStyle) -> Dictionary:
 			pivot.position = wpos
 			root_node.add_child(pivot)
 			wnode.position = Vector3.ZERO
-			pivot.add_child(wnode)
+			# La llanta gira sobre el centro real de su malla (no sobre el origen del .glb):
+			# así no "baila" ni sube y baja al rodar.
+			var spinner := Node3D.new()
+			spinner.name = wname + "_Spin"
+			pivot.add_child(spinner)
+			var mi := wnode as MeshInstance3D
+			if mi and mi.mesh:
+				var ab := mi.get_aabb()
+				var c := wnode.transform * (ab.position + ab.size * 0.5)
+				c.x = 0.0 # el eje lateral queda donde estaba (solo se centra alto y largo)
+				spinner.position = c
+				wnode.position = -c
+			spinner.add_child(wnode)
 			pivots.append(pivot)
 			meshes.append(wnode)
+			spinners.append(spinner)
 
 	# Glowing underglow plate under sculpted car
 	var ug := _add_box(bp, Vector3(0.0, 0.14, 0.0), Vector3(1.32, 0.05, 2.25), _mat_neon)
@@ -902,6 +919,7 @@ func _ensure_glb_loaded(style: BodyStyle) -> Dictionary:
 		"body_pivot": bp,
 		"wheel_pivots": pivots,
 		"wheel_meshes": meshes,
+		"wheel_spinners": spinners,
 		"underglow": ug,
 		"parts": _build_tuning_parts(style, bp, meshes),
 	}

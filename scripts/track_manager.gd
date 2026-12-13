@@ -45,6 +45,7 @@ func _ensure_pieces_root() -> void:
 
 func clear_all() -> void:
 	tower_scenery = false
+	ClimbRouteBuilder.lift_zones = []
 	_ensure_pieces_root()
 	clear_ghost()
 	for child in _pieces_root.get_children():
@@ -537,6 +538,11 @@ func build_extreme_climb(theme_id: String, seed_val: int = 0) -> int:
 		holder.name = "TowerDecorHolder"
 		holder.add_child(decor)
 		_pieces_root.add_child(holder)
+	ClimbRouteBuilder.compute_lift_zones(route)
+	if not ClimbRouteBuilder.lift_zones.is_empty():
+		var lifts := ClimbRouteBuilder.build_lift_decor()
+		lifts.name = "LiftDecor"
+		_pieces_root.add_child(lifts)
 	var cp_total := 0
 	for seg in ClimbRouteBuilder.build_pieces(route, theme_id):
 		_pieces_root.add_child(seg)

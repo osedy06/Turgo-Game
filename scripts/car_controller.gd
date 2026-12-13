@@ -822,6 +822,10 @@ func _physics_process(delta: float) -> void:
 		velocity.y = -0.5
 
 	floor_snap_length = 0.0 if (velocity.y > 0.6 or _was_on_ramp or _knockback_timer > 0.0) else 0.45
+	if not ClimbRouteBuilder.lift_zones.is_empty() and not has_fallen:
+		var lz := ClimbRouteBuilder.lift_at(global_position)
+		if not lz.is_empty():
+			_apply_lift(lz, delta)
 
 	move_and_slide()
 	_detect_floor_surface()
@@ -838,6 +842,28 @@ func _physics_process(delta: float) -> void:
 		visible = false
 		collision_layer = 0
 		fell_off.emit(self)
+
+
+# Elevador de viento del parkour: sube el carro por la columna de aire, lo endereza hacia
+# la salida y arriba lo empuja hacia la plataforma de aterrizaje.
+func _apply_lift(lz: Dictionary, delta: float) -> void:
+	var c: Vector3 = lz["c"]
+	var ex: Vector3 = lz["exit"]
+	var hold_y := float(lz["top_y"]) + 2.2
+	floor_snap_length = 0.0
+	var want_yaw := atan2(-ex.x, -ex.z)
+	rotation.y = lerp_angle(rotation.y, want_yaw, clampf(delta * 3.5, 0.0, 1.0))
+	if global_position.y < hold_y - 0.5:
+		velocity.y = move_toward(velocity.y, ClimbRouteBuilder.LIFT_SPEED, 50.0 * delta)
+		var to_c := Vector3(c.x - global_position.x, 0.0, c.z - global_position.z)
+		velocity.x = to_c.x * 2.2
+		velocity.z = to_c.z * 2.2
+	else:
+		velocity.y = (hold_y - global_position.y) * 3.0
+		var push := 12.0 if absf(angle_difference(rotation.y, want_yaw)) < 0.35 else 0.0
+		velocity.x = -sin(rotation.y) * push
+		velocity.z = -cos(rotation.y) * push
+	last_grounded_y = maxf(last_grounded_y, global_position.y - 2.0)
 
 
 func _detect_floor_surface() -> void:
@@ -1210,7 +1236,7 @@ func _update_visuals(delta: float, fwd_speed: float, lat_speed: float) -> void:
 
 	var drift_yaw := drift_dir * 0.22 if is_drifting else 0.0
 	car_visual.set_body_tilt(target_pitch, drift_yaw, target_roll, delta)
-	car_visual.set_wheel_visuals(_steer_input * 0.42, -fwd_speed * delta * 2.8)
+	car_visual.set_wheel_visuals(_steer_input * 0.42, -fwd_speed * delta * 3.6)
 
 	var show_flames := boost_timer > 0.0 or (is_drifting and drift_charge >= 0.55)
 	car_visual.set_effects(_brake_active, show_flames)

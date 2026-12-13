@@ -9,9 +9,9 @@ extends RefCounted
 ## Usa la misma curva suave que el modo Carreras (RaceTrackBuilder) para el trazado en
 ## planta, y encima le aplica un perfil de altura por secciones.
 
-enum Kind {FLAT, RAMP, LEDGE, BEAM, KICK, GAP, LAND, CHECKPOINT, SUMMIT, PLANK, PGAP, STEPGAP, DROPGAP}
+enum Kind {FLAT, RAMP, LEDGE, BEAM, KICK, GAP, LAND, CHECKPOINT, SUMMIT, PLANK, PGAP, STEPGAP, DROPGAP, LIFTPAD, LIFTGAP}
 # Tramos que no se dibujan (vacío): salto con trampolín, hueco entre tablones y escalón
-const NODRAW: Array[int] = [Kind.GAP, Kind.PGAP, Kind.STEPGAP, Kind.DROPGAP]
+const NODRAW: Array[int] = [Kind.GAP, Kind.PGAP, Kind.STEPGAP, Kind.DROPGAP, Kind.LIFTGAP]
 const PLANK_DROP := 0.25 # cada tablón empieza un poco más abajo que donde terminó el anterior
 const STEP_RISE := 1.25 # escalón: muro que solo se pasa con el mini-salto (Shift/F)
 
@@ -31,6 +31,40 @@ const CAR_HALF_WIDTH := 0.71
 const SUPPORT_BOTTOM_Y := -48.0
 
 static var _mats: Dictionary = {}
+# Elevadores de viento (ventilador gigante): el carro entra a la plataforma y el chorro de aire
+# lo sube hasta el siguiente piso. Cada zona: {c: centro de la plataforma, r, top_y, exit: dirección}
+static var lift_zones: Array = []
+const LIFT_PAD_W := 7.6
+const LIFT_R := 4.6
+const LIFT_SPEED := 16.0
+
+
+static func lift_at(pos: Vector3) -> Dictionary:
+	for z in lift_zones:
+		var c: Vector3 = z["c"]
+		if pos.y > c.y - 1.0 and pos.y < float(z["top_y"]) + 3.0 and Vector2(pos.x - c.x, pos.z - c.z).length() < float(z["r"]):
+			return z
+	return {}
+
+
+static func compute_lift_zones(route: Dictionary) -> void:
+	lift_zones = []
+	var samples: PackedVector3Array = route["samples"]
+	var kinds: PackedInt32Array = route["kinds"]
+	var i := 0
+	while i < kinds.size():
+		if kinds[i] == Kind.LIFTPAD:
+			var a := i
+			while i < kinds.size() and kinds[i] == Kind.LIFTPAD:
+				i += 1
+			# muestras a .. i forman la plataforma; luego vienen 2 tramos de vacío y el aterrizaje
+			var c := (samples[a] + samples[i]) * 0.5
+			var land := samples[mini(i + 2, samples.size() - 1)]
+			var ex := land - samples[i]
+			ex.y = 0.0
+			lift_zones.append({"c": c, "r": LIFT_R, "top_y": land.y, "exit": ex.normalized(), "land": land})
+		else:
+			i += 1
 static var pillars := true # en la torre no: atravesarían los pisos de abajo
 
 
@@ -594,6 +628,9 @@ static func build_pieces(route: Dictionary, theme_id: String) -> Array[TrackPiec
 				p.add_child(sign)
 		p.set_meta("hop_points", hop_pts)
 		p.exit_transform = inv * RaceTrackBuilder.frame_at(samples, b)
+		for gm in p._all_meshes:
+			# Torre de más de 1 km: los pisos lejanos no se dibujan
+			(gm as GeometryInstance3D).visibility_range_end = 520.0
 		pieces.append(p)
 		if is_cp:
 			cp_num += 1
@@ -711,6 +748,12 @@ static func _mat(key: String) -> StandardMaterial3D:
 			m = TrackPiece._make_mat(Color("#facc15"), 0.5, 0.1)
 		"plank":
 			m = TrackPiece._make_mat(Color("#b45309"), 0.8, 0.0)
+		"lift":
+			# Rejilla del ventilador: cian brillante
+			m = _stripe_mat(Color("#0e7490"), Color("#22d3ee"), 0.6)
+			m.emission_enabled = true
+			m.emission = Color("#22d3ee")
+			m.emission_energy_multiplier = 0.5
 		_:
 			m = RaceTrackBuilder.road_material()
 	_mats[key] = m
@@ -742,6 +785,8 @@ static func _build_piece_mesh(p: TrackPiece, samples: PackedVector3Array, kinds:
 		var key := "deck" if not pillars else "road"
 		if kinds[i] == Kind.KICK:
 			key = "kick"
+		elif kinds[i] == Kind.LIFTPAD:
+			key = "lift"
 		elif kinds[i] == Kind.CHECKPOINT or kinds[i] == Kind.SUMMIT:
 			key = "pad"
 		elif kinds[i] == Kind.PLANK:
@@ -849,7 +894,9 @@ const T_CLEAR_Y := 7.5 # dos pisos que se tapan deben estar al menos así de sep
 
 static func generate_tower(rng: RandomNumberGenerator, difficulty: int) -> Dictionary:
 	var d := clampi(difficulty, 0, 5)
-	var target_h := 105.0 + 8.0 * float(d) # torre alta: subir cuesta varios minutos
+	# Torre gigante (pedido de Edu): de 1000 m a ~1400 m según el mundo. Los elevadores de
+	# viento suben los pisos grandes; entre uno y otro, tramos de precisión.
+	var target_h := 1000.0 + 80.0 * float(d)
 	var w := {
 		"samples": PackedVector3Array([Vector3(0.0, 0.0, -START_LEN)]),
 		"kinds": PackedInt32Array(),
@@ -903,6 +950,8 @@ static func generate_tower(rng: RandomNumberGenerator, difficulty: int) -> Dicti
 			types.append("salto")
 			types.append("escalon")
 		var t: String = types[rng.randi_range(0, types.size() - 1)]
+		if last_type != "elevador" and rng.randf() < 0.62:
+			t = "elevador"
 		if t == last_type:
 			stall += 1
 			continue
@@ -940,6 +989,24 @@ static func generate_tower(rng: RandomNumberGenerator, difficulty: int) -> Dicti
 					break
 			if not ok:
 				break
+		var lift_info := {}
+		if ok and t == "elevador":
+			# La columna de aire tiene que estar libre de pisos viejos de abajo a arriba
+			var kk: PackedInt32Array = trial["kinds"]
+			var pa := -1
+			for q in range(from - 1, kk.size()):
+				if kk[q] == Kind.LIFTPAD:
+					pa = q
+					break
+			if pa >= 0:
+				var pc := (ss[pa] + ss[pa + 4]) * 0.5
+				var top_y := ss[pa + 6].y
+				lift_info = {"c": pc, "top": top_y, "land": pa + 6}
+				for o in occ:
+					var q: Vector3 = o[0]
+					if Vector2(q.x - pc.x, q.z - pc.z).length() < LIFT_R + float(o[1]) * 0.5 + 2.0 and q.y > pc.y + 1.0 and q.y < top_y + T_CLEAR_Y:
+						ok = false
+						break
 		if not ok:
 			stall += 1
 			continue
@@ -965,6 +1032,16 @@ static func generate_tower(rng: RandomNumberGenerator, difficulty: int) -> Dicti
 			occ.append([ss[i], float(ww[mini(i - 1, ww.size() - 1)])])
 			ext_min = Vector2(minf(ext_min.x, ss[i].x), minf(ext_min.y, ss[i].z))
 			ext_max = Vector2(maxf(ext_max.x, ss[i].x), maxf(ext_max.y, ss[i].z))
+		if not lift_info.is_empty():
+			# Checkpoint en el aterrizaje del elevador y la columna marcada como ocupada
+			checkpoints.append(int(lift_info["land"]) + 3)
+			var col_c: Vector3 = lift_info["c"]
+			var ins := occ.size() - (ss.size() - from)
+			var yy := col_c.y + 4.0
+			while yy < float(lift_info["top"]) - 8.0:
+				occ.insert(ins, [Vector3(col_c.x, yy, col_c.z), LIFT_R * 2.0])
+				ins += 1
+				yy += 5.0
 		if not alt.is_empty():
 			alt["at"] = from - 1
 			branches.append(alt)
@@ -1086,6 +1163,14 @@ static func _tw_run(w: Dictionary, rng: RandomNumberGenerator, t: String, m: int
 			_tw_seg_run(w, maxi(2, m - k), Kind.PLANK, 3.3 - 0.06 * float(d), 0.12)
 		"bajada":
 			_tw_seg_run(w, m, Kind.RAMP, lw, -rng.randf_range(0.1, 0.16))
+		"elevador":
+			# Entrada, plataforma con ventilador gigante, columna de aire y aterrizaje arriba
+			_tw_seg_run(w, 3, Kind.RAMP, lw + 1.0, 0.05)
+			_tw_seg_run(w, 4, Kind.LIFTPAD, LIFT_PAD_W, 0.0)
+			_tw_push(w, Kind.LIFTGAP, 0.0, rng.randf_range(32.0, 46.0))
+			_tw_push(w, Kind.LIFTGAP, 0.0, 0.0)
+			_tw_seg_run(w, 6, Kind.CHECKPOINT, 9.0, 0.0)
+			_tw_seg_run(w, maxi(2, m - 15), Kind.RAMP, lw, 0.1)
 		"caida":
 			_tw_seg_run(w, 6, Kind.RAMP, lw, 0.18)
 			_tw_push(w, Kind.DROPGAP, 0.0, -2.4)
@@ -1131,110 +1216,242 @@ const DECOR_BASE_Y := -30.0
 const CONTAINER_COLORS: Array[Color] = [Color("#dc2626"), Color("#2563eb"), Color("#16a34a"), Color("#f97316"), Color("#0d9488"), Color("#ca8a04"), Color("#7c3aed"), Color("#e5e7eb")]
 
 
+# ---- Piezas 3D de Edu (assets/parkour/edu, sacadas de su parkour.glb) ----
+const EDU_DIR := "res://assets/parkour/edu/"
+const EDU_ATLAS := "res://assets/parkour/edu/atlas.jpg"
+# Tamaño real (x ancho, y alto, z fondo) de cada pieza en el .glb, para escalar a metros
+const EDU_SIZES := {
+	"plataforma": Vector3(0.1105, 0.0425, 0.0953), "plataforma_baranda": Vector3(0.1228, 0.0726, 0.0992),
+	"viga_reticulada": Vector3(0.1557, 0.0347, 0.0603), "viga_i": Vector3(0.1638, 0.0149, 0.0327),
+	"andamio": Vector3(0.0396, 0.1361, 0.0354), "grua": Vector3(0.121, 0.1316, 0.1864),
+	"contenedor_a": Vector3(0.1139, 0.0454, 0.0592), "contenedor_b": Vector3(0.116, 0.0439, 0.0594),
+	"contenedor_c": Vector3(0.117, 0.0443, 0.0601), "pila_contenedores": Vector3(0.0708, 0.1294, 0.0432),
+	"pilar": Vector3(0.0375, 0.1342, 0.0341), "cubo_peligro": Vector3(0.0493, 0.037, 0.049),
+	"loop": Vector3(0.2631, 0.1207, 0.0702), "kicker": Vector3(0.1367, 0.0791, 0.077),
+}
+static var _edu_meshes: Dictionary = {}
+static var _edu_mat: StandardMaterial3D = null
+
+
+static func edu_mesh(piece: String) -> Mesh:
+	if _edu_meshes.has(piece):
+		return _edu_meshes[piece]
+	var mesh: Mesh = null
+	var packed := load(EDU_DIR + piece + ".glb") as PackedScene
+	if packed:
+		var inst := packed.instantiate()
+		var mis := inst.find_children("*", "MeshInstance3D", true, false)
+		if not mis.is_empty():
+			var mi := mis[0] as MeshInstance3D
+			mesh = mi.mesh
+		inst.free()
+	_edu_meshes[piece] = mesh
+	return mesh
+
+
+static func edu_material() -> StandardMaterial3D:
+	if _edu_mat == null:
+		_edu_mat = StandardMaterial3D.new()
+		_edu_mat.albedo_texture = load(EDU_ATLAS)
+		_edu_mat.roughness = 0.78
+		_edu_mat.metallic = 0.15
+	return _edu_mat
+
+
+# Escala para que la pieza mida `length` metros a lo largo (eje x del modelo)
+static func edu_scale(piece: String, length: float) -> float:
+	var sz: Vector3 = EDU_SIZES.get(piece, Vector3.ONE)
+	return length / maxf(0.0001, sz.x)
+
+
+# Agrupa muchas copias de cada pieza en un solo MultiMesh (rápido de dibujar)
+static func _edu_multimesh(root: Node3D, by_piece: Dictionary) -> void:
+	# Se agrupan por pieza y por franjas de 60 m de altura: cada franja se deja de dibujar
+	# cuando la cámara está lejos (la torre mide más de 1 km).
+	for piece in by_piece.keys():
+		var list: Array = by_piece[piece]
+		var mesh := edu_mesh(piece)
+		if list.is_empty() or mesh == null:
+			continue
+		var bands := {}
+		for xf in list:
+			var bnd := int(floor((xf as Transform3D).origin.y / 60.0))
+			if not bands.has(bnd):
+				bands[bnd] = []
+			(bands[bnd] as Array).append(xf)
+		for bnd in bands.keys():
+			var bl: Array = bands[bnd]
+			var mm := MultiMesh.new()
+			mm.transform_format = MultiMesh.TRANSFORM_3D
+			mm.mesh = mesh
+			mm.instance_count = bl.size()
+			for q in range(bl.size()):
+				mm.set_instance_transform(q, bl[q])
+			var mmi := MultiMeshInstance3D.new()
+			mmi.name = "Edu_%s_%d" % [piece, bnd]
+			mmi.multimesh = mm
+			mmi.material_override = edu_material()
+			mmi.visibility_range_end = 340.0 if piece != "grua" else 700.0
+			mmi.visibility_range_end_margin = 30.0
+			mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
+			root.add_child(mmi)
+
+
+static func _put(by_piece: Dictionary, piece: String, xf: Transform3D) -> void:
+	if not by_piece.has(piece):
+		by_piece[piece] = []
+	(by_piece[piece] as Array).append(xf)
+
+
+# Plataformas de los elevadores: la plataforma naranja de Edu debajo, columna de luz y
+# corrientes de aire subiendo hasta el siguiente piso.
+static func build_lift_decor() -> Node3D:
+	var root := Node3D.new()
+	var by_piece := {}
+	var beam_mat := StandardMaterial3D.new()
+	beam_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	beam_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	beam_mat.albedo_color = Color(0.35, 0.95, 1.0, 0.13)
+	beam_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	for z in lift_zones:
+		var c: Vector3 = z["c"]
+		var ex: Vector3 = z["exit"]
+		var yaw := atan2(ex.x, ex.z) + PI * 0.5
+		var sc := edu_scale("plataforma", 9.4)
+		var pad_h: float = (EDU_SIZES["plataforma"] as Vector3).y * sc
+		_put(by_piece, "plataforma", Transform3D(Basis(Vector3.UP, yaw).scaled(Vector3(sc, sc, sc)), c + Vector3(0.0, -TrackPiece.ROAD_THICKNESS - pad_h, 0.0)))
+		var h := float(z["top_y"]) - c.y + 2.0
+		var beam := MeshInstance3D.new()
+		var cyl := CylinderMesh.new()
+		cyl.top_radius = LIFT_R * 0.8
+		cyl.bottom_radius = LIFT_R * 0.8
+		cyl.height = h
+		cyl.radial_segments = 20
+		cyl.rings = 1
+		cyl.cap_top = false
+		cyl.cap_bottom = false
+		beam.mesh = cyl
+		beam.material_override = beam_mat
+		beam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		beam.position = c + Vector3(0.0, h * 0.5, 0.0)
+		root.add_child(beam)
+		var air := CPUParticles3D.new()
+		air.amount = 36
+		air.lifetime = h / 14.0
+		air.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+		air.emission_sphere_radius = LIFT_R * 0.7
+		air.direction = Vector3.UP
+		air.spread = 4.0
+		air.gravity = Vector3.ZERO
+		air.initial_velocity_min = 13.0
+		air.initial_velocity_max = 16.0
+		air.scale_amount_min = 0.25
+		air.scale_amount_max = 0.45
+		var qm := QuadMesh.new()
+		qm.size = Vector2(0.16, 1.6)
+		var pm := StandardMaterial3D.new()
+		pm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		pm.billboard_mode = BaseMaterial3D.BILLBOARD_FIXED_Y
+		pm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		pm.albedo_color = Color(0.85, 1.0, 1.0, 0.7)
+		qm.material = pm
+		air.mesh = qm
+		air.position = c + Vector3(0.0, 0.6, 0.0)
+		root.add_child(air)
+		var lbl := Label3D.new()
+		lbl.text = "⬆ ELEVADOR DE VIENTO  +%d m" % int(round(float(z["top_y"]) - c.y))
+		lbl.font_size = 64
+		lbl.pixel_size = 0.02
+		lbl.outline_size = 14
+		lbl.modulate = Color("#67e8f9")
+		lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		lbl.position = c + Vector3(0.0, 4.2, 0.0)
+		root.add_child(lbl)
+	_edu_multimesh(root, by_piece)
+	return root
+
+
+# Decorado de la torre con las piezas de Edu (sin colisión): andamios colgando bajo las
+# plataformas, vigas reticuladas bajo las vigas angostas, contenedores bajo los tablones,
+# grúas y pilas de contenedores flotando alrededor de la torre en toda la subida.
 static func build_tower_decor(route: Dictionary, rng: RandomNumberGenerator) -> Node3D:
 	var root := Node3D.new()
 	root.name = "TowerDecor"
-	var pts: Array[Vector3] = []
 	var samples: PackedVector3Array = route["samples"]
 	var kinds: PackedInt32Array = route["kinds"]
+	var widths: PackedFloat32Array = route["widths"]
+	var pts: Array[Vector3] = []
 	for q in range(samples.size()):
 		pts.append(samples[q])
-	for br in route.get("branches", []):
-		for bq in (br["samples"] as PackedVector3Array):
-			pts.append(bq)
 	var bmin := Vector3(INF, INF, INF)
 	var bmax := Vector3(-INF, -INF, -INF)
 	for q in pts:
 		bmin = bmin.min(q)
 		bmax = bmax.max(q)
-	var steel: Array = [] # [Transform3D, Color]
-	var boxes: Array = []
+	var by_piece := {}
+	var thick := TrackPiece.ROAD_THICKNESS
 
-	# 1. Andamios bajo las plataformas naranja (cada ~12 m de plataforma)
+	# 1. Andamios colgando bajo las plataformas (hasta 2 tramos o hasta el piso de abajo)
 	var last_sc := -99
-	for i in range(samples.size()):
-		if kinds[i] != Kind.CHECKPOINT or i - last_sc < 6:
+	var a_sc := edu_scale("andamio", 3.6)
+	var a_h: float = (EDU_SIZES["andamio"] as Vector3).y * a_sc
+	for i in range(samples.size() - 1):
+		if kinds[i] != Kind.CHECKPOINT or i - last_sc < 10:
 			continue
 		var c := samples[i]
-		if _lowest_clear(pts, c, 6.0, c.y - 1.5) > -INF:
+		var below := _lowest_clear(pts, c, 7.0, c.y - 1.5)
+		var room := c.y - thick - (below + 2.0 if below > -INF else c.y - 200.0)
+		var n_st := mini(1, int(room / a_h))
+		if n_st < 1:
 			continue
 		last_sc = i
-		_scaffold(steel, c + Vector3(0.0, -TrackPiece.ROAD_THICKNESS, 0.0), DECOR_BASE_Y, Color("#cbd5e1"))
+		for k in range(n_st):
+			for sx in [-1.0, 1.0]:
+				var side: Vector3 = RaceTrackBuilder.frame_at(samples, i).basis.x * float(sx) * (widths[i] * 0.5 - 2.2)
+				_put(by_piece, "andamio", Transform3D(Basis.from_scale(Vector3(a_sc, a_sc, a_sc)), c + side + Vector3(0.0, -thick - a_h * float(k + 1), 0.0)))
 
-	# 2. Columnas de contenedores donde la vertical está libre
-	var stacks := 0
-	var cand: Array[Vector3] = []
-	var x := bmin.x - 14.0
-	while x <= bmax.x + 14.0:
-		var z := bmin.z - 14.0
-		while z <= bmax.z + 14.0:
-			cand.append(Vector3(x + rng.randf_range(-3.0, 3.0), 0.0, z + rng.randf_range(-3.0, 3.0)))
-			z += 15.0
-		x += 15.0
-	for k in range(cand.size() - 1, 0, -1):
-		var j := rng.randi_range(0, k)
-		var t := cand[k]
-		cand[k] = cand[j]
-		cand[j] = t
-	for cpos in cand:
-		if stacks >= 9:
-			break
-		var top := bmax.y * rng.randf_range(0.45, 0.9)
-		for q in pts:
-			if Vector2(q.x - cpos.x, q.z - cpos.z).length() < 11.0:
-				top = minf(top, q.y - 4.0)
-		if top < -4.0:
+	# 2. Vigas reticuladas bajo las vigas angostas y contenedores bajo los tablones
+	for i in range(0, samples.size() - 4, 4):
+		var k := kinds[i]
+		if k != Kind.BEAM and k != Kind.PLANK:
 			continue
-		stacks += 1
-		var yaw := rng.randf_range(0.0, PI)
-		var bas := Basis(Vector3.UP, yaw)
-		var y := DECOR_BASE_Y
-		var lvl := 0
-		while y + 2.6 <= top:
-			for sx in [-1.25, 1.25]:
-				var col: Color = CONTAINER_COLORS[rng.randi_range(0, CONTAINER_COLORS.size() - 1)]
-				var b2 := bas if lvl % 2 == 0 else Basis(Vector3.UP, yaw + PI * 0.5)
-				boxes.append([Transform3D(b2 * Basis.from_scale(Vector3(2.45, 2.55, 6.0)), cpos + b2 * Vector3(sx, 0.0, 0.0) + Vector3(0.0, y + 1.3, 0.0)), col])
-			y += 2.6
-			lvl += 1
+		var p0 := samples[i]
+		var p1 := samples[i + 4] if not (kinds[i + 3] in NODRAW) else samples[i + 2]
+		var d := p1 - p0
+		var yaw := atan2(-d.z, d.x)
+		var mid := (p0 + p1) * 0.5
+		if k == Kind.BEAM:
+			var sc := edu_scale("viga_reticulada", d.length() + 0.4)
+			var h: float = (EDU_SIZES["viga_reticulada"] as Vector3).y * sc
+			var tilt := atan2(d.y, Vector2(d.x, d.z).length())
+			var bas := Basis(Vector3.UP, yaw) * Basis(Vector3.BACK, tilt)
+			_put(by_piece, "viga_reticulada", Transform3D(bas.scaled(Vector3(sc, minf(sc, 60.0), minf(sc, 55.0))), mid + Vector3(0.0, -thick - h * 0.95, 0.0)))
+		else:
+			var cn: String = ["contenedor_a", "contenedor_b", "contenedor_c"][(i / 4) % 3]
+			var sc2 := edu_scale(cn, 7.8)
+			var ch: float = (EDU_SIZES[cn] as Vector3).y * sc2
+			_put(by_piece, cn, Transform3D(Basis(Vector3.UP, yaw).scaled(Vector3(sc2, sc2, sc2 * 0.85)), mid + Vector3(0.0, -thick - ch, 0.0)))
 
-	# 3. Grúa torre amarilla al lado de la torre
-	var mast := Vector3(bmax.x + 14.0, 0.0, bmin.z - 14.0)
-	var mast_top := bmax.y + 16.0
-	_scaffold(steel, Vector3(mast.x, mast_top, mast.z), DECOR_BASE_Y, Color("#facc15"), 2.4)
-	var to_c := (Vector3((bmin.x + bmax.x) * 0.5, 0.0, (bmin.z + bmax.z) * 0.5) - mast)
-	to_c.y = 0.0
-	var dir := to_c.normalized()
-	var jl := to_c.length() * 0.8
-	var jib_a := Vector3(mast.x, mast_top + 1.0, mast.z) - dir * 12.0
-	var jib_b := Vector3(mast.x, mast_top + 1.0, mast.z) + dir * jl
-	steel.append([RaceTrackBuilder._beam_xf(jib_a, jib_b, 1.6), Color("#facc15")])
-	steel.append([Transform3D(Basis.from_scale(Vector3(3.0, 2.5, 3.0)), jib_a + Vector3(0.0, -1.6, 0.0) + dir * 1.5), Color("#6b7280")])
-	steel.append([Transform3D(Basis.from_scale(Vector3(2.6, 2.4, 2.6)), Vector3(mast.x, mast_top - 1.2, mast.z)), Color("#f1f5f9")])
-	steel.append([RaceTrackBuilder._beam_xf(Vector3(mast.x, mast_top + 7.0, mast.z), jib_b, 0.2), Color("#e5e7eb")])
-	steel.append([RaceTrackBuilder._beam_xf(Vector3(mast.x, mast_top + 7.0, mast.z), jib_a, 0.2), Color("#e5e7eb")])
-	steel.append([Transform3D(Basis.from_scale(Vector3(0.8, 7.0, 0.8)), Vector3(mast.x, mast_top + 3.5, mast.z)), Color("#facc15")])
+	# 3. Grúas y pilas de contenedores flotando alrededor de la torre, piso tras piso
+	var ring := maxf(bmax.x - bmin.x, bmax.z - bmin.z) * 0.5 + 22.0
+	var ctr := Vector3((bmin.x + bmax.x) * 0.5, 0.0, (bmin.z + bmax.z) * 0.5)
+	var y := bmin.y + 10.0
+	var turn := rng.randf() * TAU
+	while y < bmax.y + 10.0:
+		turn += rng.randf_range(1.2, 2.4)
+		var pos := ctr + Vector3(cos(turn), 0.0, sin(turn)) * (ring + rng.randf_range(0.0, 14.0))
+		pos.y = y
+		var piece: String = ["grua", "pila_contenedores", "contenedor_a", "grua", "contenedor_b", "pila_contenedores"][rng.randi_range(0, 5)]
+		var length := 26.0 if piece == "grua" else (8.0 if piece == "pila_contenedores" else 12.0)
+		var sc3 := edu_scale(piece, length)
+		var face := atan2(ctr.x - pos.x, ctr.z - pos.z)
+		_put(by_piece, piece, Transform3D(Basis(Vector3.UP, face).scaled(Vector3(sc3, sc3, sc3)), pos))
+		if piece != "grua":
+			# Base de andamio para que no parezca flotando
+			_put(by_piece, "andamio", Transform3D(Basis.from_scale(Vector3(a_sc * 1.4, a_sc * 1.4, a_sc * 1.4)), pos + Vector3(0.0, -a_h * 1.4, 0.0)))
+		y += rng.randf_range(26.0, 40.0)
 
-	for pair in [[steel, 0.45, 0.55], [boxes, 0.7, 0.2]]:
-		var list: Array = pair[0]
-		if list.is_empty():
-			continue
-		var mm := MultiMesh.new()
-		mm.transform_format = MultiMesh.TRANSFORM_3D
-		mm.use_colors = true
-		mm.mesh = BoxMesh.new()
-		mm.instance_count = list.size()
-		for q in range(list.size()):
-			mm.set_instance_transform(q, list[q][0])
-			mm.set_instance_color(q, list[q][1])
-		var mat := StandardMaterial3D.new()
-		mat.vertex_color_use_as_albedo = true
-		mat.roughness = float(pair[1])
-		mat.metallic = float(pair[2])
-		var mmi := MultiMeshInstance3D.new()
-		mmi.multimesh = mm
-		mmi.material_override = mat
-		root.add_child(mmi)
+	_edu_multimesh(root, by_piece)
 	return root
 
 
