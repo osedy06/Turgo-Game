@@ -639,6 +639,7 @@ static func build_segments(samples: PackedVector3Array, closed_loop: bool, runof
 	if runoff_mat == null:
 		_add_gates(pieces, samples)
 		_add_bridges(pieces, samples, radii)
+		_add_floating_decor(pieces, samples)
 		if gap_flags.size() == n:
 			for z in wind_zones:
 				_add_wind_fan(pieces, samples, z)
@@ -650,6 +651,39 @@ static func build_segments(samples: PackedVector3Array, closed_loop: bool, runof
 				var hp := pieces[clampi(pi / SAMPLES_PER_SEGMENT, 0, pieces.size() - 1)]
 				hp.add_boost_pad(hp.placement_transform.affine_inverse() * samples[pi], 5.0, 3.4)
 	return pieces
+
+
+static func _add_floating_decor(pieces: Array[TrackPiece], samples: PackedVector3Array) -> void:
+	# Piezas de pista de Edu flotando lejos de la carretera (solo paisaje, sin colisión).
+	# Determinista: depende solo de la forma de la pista, así la misma semilla da el mismo paisaje.
+	const DECOR := ["loop", "espiral", "paso_elevado", "puente", "rampa", "loop", "espiral"]
+	var n := samples.size()
+	var idx := 0
+	var i := 40
+	while i < n - 40:
+		var f := frame_at(samples, i)
+		var hsh := absi(int(samples[i].x * 13.0) ^ int(samples[i].z * 7.0))
+		var side := 1.0 if (idx % 2 == 0) else -1.0
+		var dist := 55.0 + float(hsh % 25)
+		var pos := f.origin + f.basis.x * side * dist
+		var clear := true
+		for q in range(0, n, 3):
+			if Vector2(samples[q].x - pos.x, samples[q].z - pos.z).length() < 38.0:
+				clear = false
+				break
+		if clear:
+			var piece: String = DECOR[(idx + hsh) % DECOR.size()]
+			var sz := EduKit.size(piece)
+			var sc := (26.0 + float(hsh % 14)) / maxf(sz.x, sz.z)
+			var yaw := float(hsh % 628) * 0.01
+			var y := f.origin.y - 14.0 - float(hsh % 18)
+			var h := _host_for(pieces, i)
+			var d := EduKit.track_piece(h, piece, Transform3D(Basis(Vector3.UP, yaw), Vector3(pos.x, y, pos.z)), sc)
+			if d:
+				d.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				d.visibility_range_end = 650.0
+			idx += 1
+		i += 55 + (hsh % 30)
 
 
 static func wind_gust(z: Dictionary) -> float:
@@ -697,24 +731,13 @@ static func _add_fire_ring(pieces: Array[TrackPiece], samples: PackedVector3Arra
 	var mid := (samples[k0] + samples[k1]) * 0.5
 	mid.y = samples[k0].y + 1.9
 	var xf := Transform3D(f.basis, mid)
-	var ring := MeshInstance3D.new()
-	var tm := TorusMesh.new()
-	tm.inner_radius = 4.3
-	tm.outer_radius = 4.8
-	ring.mesh = tm
-	ring.material_override = style_mat("steel")
-	ring.transform = xf * Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3.ZERO)
-	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	h.add_child(ring)
-	var glow := MeshInstance3D.new()
-	var gm := TorusMesh.new()
-	gm.inner_radius = 4.15
-	gm.outer_radius = 4.35
-	glow.mesh = gm
-	glow.material_override = VisualProps.make_emissive_mat(Color("#ff7a18"), 3.0, 0.2)
-	glow.transform = ring.transform
-	glow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	h.add_child(glow)
+	# Aro de fuego de Edu (pista.glb): el aro mira hacia la pista; la base cuelga bajo el hueco
+	var asz := EduKit.size("aro_fuego")
+	var asc := 10.4 / asz.z
+	var ring_c := (asz.y - asz.z * 0.5) * asc
+	var ring := EduKit.track_piece(h, "aro_fuego", xf * Transform3D(Basis(Vector3.UP, PI * 0.5), Vector3(0.0, -ring_c, 0.0)), asc)
+	if ring:
+		ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var fire := CPUParticles3D.new()
 	fire.amount = 90
 	fire.lifetime = 0.7
@@ -782,6 +805,7 @@ static func _add_tunnel(pieces: Array[TrackPiece], samples: PackedVector3Array, 
 	var mat := style_mat("concrete").duplicate() as StandardMaterial3D
 	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	mi.material_override = mat
+	mi.visible = false # la colisión sigue; lo que se ve es el túnel de Edu
 	h.add_child(mi)
 	var body := StaticBody3D.new()
 	body.collision_layer = 1
@@ -795,17 +819,20 @@ static func _add_tunnel(pieces: Array[TrackPiece], samples: PackedVector3Array, 
 	lmi.material_override = VisualProps.make_emissive_mat(Color("#fde68a"), 2.5, 0.2)
 	lmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	h.add_child(lmi)
-	# Bocas del túnel con franjas de peligro
-	for idx in [a, b]:
-		var fe := frame_at(samples, idx)
-		var rr := width_at(idx, n, false) * 0.5 + 0.9
-		var portal := MeshInstance3D.new()
-		var pm := BoxMesh.new()
-		pm.size = Vector3(rr * 2.0 + 1.6, 1.2, 0.8)
-		portal.mesh = pm
-		portal.material_override = ClimbRouteBuilder._mat("hazard")
-		portal.transform = Transform3D(fe.basis, fe.origin + Vector3.UP * (rr * 0.75 + 0.2))
-		h.add_child(portal)
+	# Túnel de Edu (pista.glb) en tramos que siguen la curva de la carretera
+	var tsz := EduKit.size("tunel")
+	var rr0 := width_at(a, n, false) * 0.5 + 0.9
+	var tsc := (rr0 * 2.0 + 1.2) / tsz.z
+	var tlen := tsz.x * tsc
+	var stepk := maxi(1, int(floor(tlen * 0.85 / SAMPLE_STEP)))
+	var k := a + stepk / 2
+	while k <= b - stepk / 2:
+		var fk := frame_at(samples, k)
+		var bas := fk.basis * Basis(Vector3.UP, PI * 0.5)
+		var t := EduKit.track_piece(h, "tunel", Transform3D(bas, fk.origin + Vector3(0.0, -0.35, 0.0)), tsc)
+		if t:
+			t.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		k += stepk
 
 
 static func _add_wind_fan(pieces: Array[TrackPiece], samples: PackedVector3Array, z: Dictionary) -> void:
@@ -840,34 +867,11 @@ static func _add_wind_fan(pieces: Array[TrackPiece], samples: PackedVector3Array
 	col.material_override = style_mat("concrete_dark")
 	col.position = Vector3(0.0, -25.0, 0.6)
 	fan.add_child(col)
-	var ring := MeshInstance3D.new()
-	var tm := TorusMesh.new()
-	tm.inner_radius = 2.7
-	tm.outer_radius = 3.2
-	ring.mesh = tm
-	ring.rotation_degrees = Vector3(90.0, 0.0, 0.0)
-	ring.material_override = ClimbRouteBuilder._mat("hazard")
-	fan.add_child(ring)
-	var hub := MeshInstance3D.new()
-	var hm := CylinderMesh.new()
-	hm.top_radius = 0.5
-	hm.bottom_radius = 0.5
-	hm.height = 1.2
-	hub.mesh = hm
-	hub.rotation_degrees = Vector3(90.0, 0.0, 0.0)
-	hub.material_override = style_mat("steel")
-	fan.add_child(hub)
-	var rotor := Node3D.new()
-	fan.add_child(rotor)
-	fan.rotor = rotor
-	for k in range(3):
-		var blade := MeshInstance3D.new()
-		var bm := BoxMesh.new()
-		bm.size = Vector3(0.7, 2.5, 0.12)
-		blade.mesh = bm
-		blade.material_override = style_mat("curb_w")
-		blade.transform = Transform3D(Basis(Vector3.FORWARD, TAU * float(k) / 3.0), Vector3.ZERO) * Transform3D(Basis(Vector3.UP, 0.35), Vector3(0.0, 1.35, 0.0))
-		rotor.add_child(blade)
+	# Ventilador gigante de Edu (pista.glb) mirando hacia la pista
+	var fsz := EduKit.size("ventilador")
+	var fsc := 7.4 / fsz.x
+	EduKit.track_piece(fan, "ventilador", Transform3D(Basis(Vector3.UP, PI), Vector3(0.0, -fsz.y * fsc * 0.5, 0.0)), fsc)
+	fan.rotor = null
 	# Estelas de viento que cruzan el hueco del salto
 	var pr := CPUParticles3D.new()
 	pr.amount = 70
@@ -1007,29 +1011,23 @@ static func add_checker_line(parent: Node3D, xf: Transform3D, width: float, dept
 
 
 static func add_gantry(parent: Node3D, xf: Transform3D, text: String, half_w: float) -> void:
-	# Pórtico de salida/meta con banda a cuadros y letrero (sin colisión)
-	for sx in [-half_w - 0.6, half_w + 0.6]:
-		var post := MeshInstance3D.new()
-		var pm := BoxMesh.new()
-		pm.size = Vector3(0.6, 8.0, 0.6)
-		post.mesh = pm
-		post.material_override = style_mat("steel")
-		post.transform = xf * Transform3D(Basis.IDENTITY, Vector3(sx, 3.0, 0.0))
-		parent.add_child(post)
-	var band := MeshInstance3D.new()
-	var bm := BoxMesh.new()
-	bm.size = Vector3(half_w * 2.0 + 1.8, 1.5, 0.4)
-	band.mesh = bm
-	band.material_override = style_mat("checker")
-	band.transform = xf * Transform3D(Basis.IDENTITY, Vector3(0.0, 6.4, 0.0))
-	parent.add_child(band)
+	# Pórtico de salida/meta: el modelo 3D de Edu (pista.glb), sin colisión
+	var piece := "portico_meta" if text.find("META") >= 0 else "portico_inicio"
+	var sz := EduKit.size(piece)
+	# Hueco libre entre las patas (fracción del ancho) y su centro, medidos en la malla
+	var gap := 0.35 if piece == "portico_inicio" else 0.5
+	var mid := 0.625 if piece == "portico_inicio" else 0.55
+	var sc := (half_w * 2.0 + 4.0) / (sz.x * gap)
+	var g := EduKit.track_piece(parent, piece, xf * Transform3D(Basis.IDENTITY, Vector3(-(mid - 0.5) * sz.x * sc, -sz.y * sc * 0.13, 0.0)), sc)
+	if g:
+		g.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var lbl := Label3D.new()
 	lbl.text = text
 	lbl.font_size = 96
 	lbl.pixel_size = 0.02
 	lbl.outline_size = 18
 	lbl.modulate = Color("#facc15")
-	lbl.position = (xf * Transform3D(Basis.IDENTITY, Vector3(0.0, 8.4, 0.0))).origin
+	lbl.position = (xf * Transform3D(Basis.IDENTITY, Vector3(0.0, sz.y * sc * 0.87 + 1.6, 0.0))).origin
 	lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	parent.add_child(lbl)
 
@@ -1296,6 +1294,16 @@ static func _build_segment_mesh(p: TrackPiece, samples: PackedVector3Array, radi
 			cap.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			p.add_child(cap)
 			p._all_meshes.append(cap)
+			# Torre reticulada de Edu bajo el cabezal; abajo sigue la columna hasta el agua
+			var psz := EduKit.size("pilar")
+			var psc := 3.4 / psz.x
+			var ph := psz.y * psc
+			var tower := EduKit.track_piece(p, "pilar", inv * Transform3D(fp.basis, fp.origin + Vector3(0.0, top_y - 1.1 - ph, 0.0)), psc)
+			if tower:
+				tower.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				p._all_meshes.append(tower)
+			pil_h -= ph
+			top_y -= ph
 			var pil := MeshInstance3D.new()
 			var pm2 := BoxMesh.new()
 			pm2.size = Vector3(1.9, pil_h, 1.5)
