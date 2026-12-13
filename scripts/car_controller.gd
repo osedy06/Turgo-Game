@@ -104,6 +104,7 @@ var race_wind_on: bool = false # Carrera: saltos con viento cruzado (RaceTrackBu
 var speed_scale: float = 1.0 # Carrera: más velocidad punta
 var drift_grip: float = 2.2 # agarre lateral mientras derrapas (más bajo = derrapes más largos)
 var _speed_lines: CPUParticles3D = null
+var _drift_tight: float = 0.5 # 0 = derrape abierto (suelta la dirección), 1 = cerrado a fondo
 var _drift_blend: float = 0.0 # 0 = agarre normal, 1 = derrape pleno (entra y sale suave)
 var ai_hop_points: Array[Vector3] = [] # escalones: el bot usa el mini-salto al llegar
 var ai_waypoint_idx: int = 0
@@ -679,6 +680,7 @@ func _physics_process(delta: float) -> void:
 		# Dirección efectiva del derrape: siempre hacia drift_dir, más cerrada o más abierta según el input.
 		# Más sutil: el giro del derrape es más abierto y se controla más con la dirección
 		steer = drift_dir * clampf(0.55 + 0.45 * tight, 0.15, 1.0)
+		_drift_tight = (tight + 1.0) * 0.5
 	else:
 		if is_drifting and on_floor:
 			if drift_charge >= 1.2:
@@ -706,7 +708,7 @@ func _physics_process(delta: float) -> void:
 		var slip_mult := 1.0
 		if _drift_blend > 0.0 and fwd_speed > 1.0:
 			var slip_deg := rad_to_deg(absf(atan2(lat_speed, fwd_speed)))
-			slip_mult = lerpf(1.0, clampf(1.0 - (slip_deg - 28.0) / 12.0, 0.12, 1.0), _drift_blend)
+			slip_mult = lerpf(1.0, clampf(1.0 - (slip_deg - 38.0) / 12.0, 0.12, 1.0), _drift_blend)
 		rotate_y(steer * active_turn * speed_factor * dir_sign * air_mult * high_speed_mult * slip_mult * delta)
 
 		forward = -global_transform.basis.z
@@ -755,14 +757,19 @@ func _physics_process(delta: float) -> void:
 		elif is_on_ice:
 			grip = clampf(1.25 * ice_grip_mult, 0.9, 9.2)
 		elif _drift_blend > 0.0:
-			grip = lerpf(grip, drift_grip * weather_grip_mult, _drift_blend)
+			# Cerrar el derrape (girar hacia la curva) agarra más y la trayectoria se cierra (U);
+			# abrirlo agarra menos y el carro desliza largo
+			var dg := lerpf(drift_grip, 3.6, clampf((_drift_tight - 0.35) / 0.65, 0.0, 1.0))
+			grip = lerpf(grip, dg * weather_grip_mult, _drift_blend)
 		var spd_before := Vector2(fwd_speed, lat_speed).length()
 		lat_speed = lerpf(lat_speed, 0.0, clampf(grip * delta, 0.0, 1.0))
 		if _drift_blend > 0.0 and fwd_speed > 0.0 and _knockback_timer <= 0.0:
 			# En derrape la velocidad se conserva: el carro desliza largo en vez de frenarse
 			var spd_after := Vector2(fwd_speed, lat_speed).length()
 			if spd_after > 0.5:
-				var keep := lerpf(spd_after, spd_before * (1.0 - 0.35 * delta), _drift_blend) / spd_after
+				# Conserva la mayor parte de la velocidad (menos si el derrape va cerrado)
+				var keep_frac := lerpf(0.85, 0.65, _drift_tight) * _drift_blend
+				var keep := lerpf(spd_after, spd_before * (1.0 - 0.35 * delta), keep_frac) / spd_after
 				fwd_speed *= keep
 				lat_speed *= keep
 

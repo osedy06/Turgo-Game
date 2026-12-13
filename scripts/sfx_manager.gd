@@ -12,6 +12,7 @@ func _ready() -> void:
 	for i in range(10):
 		var p := AudioStreamPlayer.new()
 		p.volume_db = -6.0
+		p.bus = "Efectos"
 		add_child(p)
 		_players.append(p)
 

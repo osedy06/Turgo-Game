@@ -87,6 +87,7 @@ var weather: WeatherDirector = null
 var ghost: GhostRecorder = null
 var progress: ProgressManager = null
 var pause_menu: PauseMenu = null
+var settings_panel: SettingsPanel = null
 var _applying_net_event: bool = false
 var bot_difficulty: String = "normal" # facil / normal / dificil
 # Modo Carreras (pura conducción): usa GameMode.RANDOM_CIRCUIT con esta bandera
@@ -129,6 +130,7 @@ func _ready() -> void:
 	sfx = SFXManager.new()
 	sfx.name = "SFXManager"
 	add_child(sfx)
+	AudioSettings.setup()
 	_setup_music()
 
 	net = NetworkManager.new()
@@ -188,6 +190,17 @@ func _ready() -> void:
 	pause_menu.resume_pressed.connect(_close_pause)
 	pause_menu.respawn_pressed.connect(_on_pause_respawn)
 	pause_menu.quit_to_menu_pressed.connect(_leave_to_menu)
+	settings_panel = SettingsPanel.new()
+	settings_panel.name = "SettingsPanel"
+	add_child(settings_panel)
+	pause_menu.settings_pressed.connect(func():
+		pause_menu._root.visible = false
+		settings_panel.open())
+	settings_panel.closed.connect(func():
+		if pause_menu.is_open:
+			pause_menu._root.visible = true
+			pause_menu._resume_btn.grab_focus())
+	hud.open_settings_pressed.connect(func(): settings_panel.open())
 	hud.option_hovered.connect(_on_option_hovered)
 	hud.option_committed.connect(_on_option_committed)
 	hud.next_round_pressed.connect(_advance_to_next_round)
@@ -1016,6 +1029,9 @@ func _is_gameplay_state() -> bool:
 
 
 func _on_escape_pressed() -> void:
+	if is_instance_valid(settings_panel) and settings_panel.is_open:
+		settings_panel.close()
+		return
 	if _is_gameplay_state():
 		_open_pause()
 	else:
@@ -2369,6 +2385,7 @@ func _setup_music() -> void:
 	music.name = "Music"
 	music.stream = st
 	music.volume_db = -9.0
+	music.bus = "Musica"
 	music.process_mode = Node.PROCESS_MODE_ALWAYS
 	add_child(music)
 	music.play()

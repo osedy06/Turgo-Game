@@ -26,6 +26,7 @@ func _ready() -> void:
 	gen.mix_rate = MIX_RATE
 	gen.buffer_length = 0.12
 	stream = gen
+	bus = "Motor"
 	volume_db = -15.0 # más bajo: que no canse; la música lleva el ritmo
 	unit_size = 14.0
 	max_distance = 80.0

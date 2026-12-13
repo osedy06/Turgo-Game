@@ -4,6 +4,7 @@ extends CanvasLayer
 signal player_count_changed(human_count: int)
 signal open_garage_pressed
 signal close_garage_pressed
+signal open_settings_pressed
 signal garage_slot_selected(slot_index: int)
 signal garage_appearance_changed(slot_index: int, appearance: Dictionary)
 signal start_game_pressed
@@ -1035,6 +1036,16 @@ func _build_selection_hub() -> void:
 	tab_garage_btn.add_theme_stylebox_override("hover", _toggle_style(true, Color("#ffd166")))
 	tab_garage_btn.pressed.connect(func(): open_garage_pressed.emit())
 	top_row.add_child(tab_garage_btn)
+
+	var tab_settings_btn := Button.new()
+	tab_settings_btn.text = "⚙  AJUSTES"
+	tab_settings_btn.custom_minimum_size = Vector2(140, 40)
+	tab_settings_btn.add_theme_font_size_override("font_size", 15)
+	tab_settings_btn.add_theme_color_override("font_color", Color("#e2e8f0"))
+	tab_settings_btn.add_theme_stylebox_override("normal", _toggle_style(false, Color("#94a3b8")))
+	tab_settings_btn.add_theme_stylebox_override("hover", _toggle_style(true, Color("#94a3b8")))
+	tab_settings_btn.pressed.connect(func(): open_settings_pressed.emit())
+	top_row.add_child(tab_settings_btn)
 
 	var status_pill := _make_pill(Color(0.08, 0.11, 0.20, 0.90), Color("#334155"), 1)
 	top_row.add_child(status_pill)

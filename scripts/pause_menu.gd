@@ -7,6 +7,7 @@ extends CanvasLayer
 signal resume_pressed
 signal respawn_pressed
 signal quit_to_menu_pressed
+signal settings_pressed
 
 var is_open: bool = false
 
@@ -42,7 +43,7 @@ func close() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if not is_open:
+	if not is_open or not _root.visible:
 		return
 	if event.is_action_pressed("pause_menu"):
 		get_viewport().set_input_as_handled()
@@ -96,6 +97,10 @@ func _build_ui() -> void:
 	_respawn_btn = _make_button("🚩  Reaparecer en pista", Color("#38bdf8"))
 	_respawn_btn.pressed.connect(func(): respawn_pressed.emit())
 	vb.add_child(_respawn_btn)
+
+	var set_btn := _make_button("⚙  Configuración", Color("#ffd166"))
+	set_btn.pressed.connect(func(): settings_pressed.emit())
+	vb.add_child(set_btn)
 
 	_quit_btn = _make_button("🏠  Salir al menú", Color("#f87171"))
 	_quit_btn.pressed.connect(_on_quit)
