@@ -415,9 +415,15 @@ func set_body_tilt(pitch: float, yaw: float, roll: float, delta: float) -> void:
 		body_pivot.rotation.y = lerpf(body_pivot.rotation.y, yaw, t_y)
 		body_pivot.rotation.z = lerpf(body_pivot.rotation.z, roll, t_x)
 	if is_instance_valid(_glb_body_pivot):
-		_glb_body_pivot.rotation.x = lerpf(_glb_body_pivot.rotation.x, pitch, t_x)
-		_glb_body_pivot.rotation.y = lerpf(_glb_body_pivot.rotation.y, yaw, t_y)
-		_glb_body_pivot.rotation.z = lerpf(_glb_body_pivot.rotation.z, roll, t_x)
+		# Carros de Edu: la inclinación de la rampa y el derrape giran el carro COMPLETO
+		# (carrocería + llantas). Antes solo giraba la carrocería y parecía que las llantas
+		# se desprendían. La carrocería solo se mece un poco sobre la suspensión.
+		if is_instance_valid(_glb_root):
+			_glb_root.rotation.x = lerpf(_glb_root.rotation.x, pitch, t_x)
+			_glb_root.rotation.y = lerpf(_glb_root.rotation.y, yaw, t_y)
+		_glb_body_pivot.rotation.x = 0.0
+		_glb_body_pivot.rotation.y = 0.0
+		_glb_body_pivot.rotation.z = lerpf(_glb_body_pivot.rotation.z, clampf(roll * 0.3, -0.06, 0.06), t_x)
 
 
 func reset_tilt() -> void:
@@ -425,6 +431,8 @@ func reset_tilt() -> void:
 		body_pivot.rotation = Vector3.ZERO
 	if is_instance_valid(_glb_body_pivot):
 		_glb_body_pivot.rotation = Vector3.ZERO
+	if is_instance_valid(_glb_root):
+		_glb_root.rotation = Vector3.ZERO
 
 
 func set_wheel_visuals(steer_angle: float, spin_delta: float) -> void:
@@ -499,6 +507,7 @@ func _rest_wheels_on_floor() -> void:
 	if not is_instance_valid(_glb_root) or not is_inside_tree():
 		return
 	_glb_root.position.y = 0.0
+	_glb_root.rotation = Vector3.ZERO
 	var inv := global_transform.affine_inverse()
 	var lo := INF
 	for m in _glb_wheel_meshes:
