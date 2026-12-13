@@ -9,7 +9,7 @@ signal remote_build_piece_committed(piece_id: String)
 signal remote_race_event(kind: String, slot_index: int, value: float)
 
 const DEFAULT_PORT := 7777
-const MAX_PLAYERS := 4
+const MAX_PLAYERS := 8
 
 var is_online: bool = false
 var is_host: bool = false
@@ -17,7 +17,7 @@ var my_slot_index: int = 0
 var local_player_name: String = "Piloto 1"
 var local_appearance: Dictionary = {}
 
-# Array of 4 slot dictionaries: { "slot": 0..3, "peer_id": int (0=Bot), "name": String, "ready": bool, "appearance": Dictionary }
+# Array of 8 slot dictionaries: { "slot": 0..7, "peer_id": int (0=Bot), "name": String, "ready": bool, "appearance": Dictionary }
 var room_slots: Array[Dictionary] = []
 var room_config: Dictionary = {
 	"mode": "random_circuit", # "gta_parkour", "random_circuit" (Carrera), "parking_chaos"
@@ -42,15 +42,76 @@ func _ready() -> void:
 
 func _init_empty_slots() -> void:
 	room_slots.clear()
-	var bot_names := ["Bot Rojo", "Bot Azul", "Bot Amarillo", "Bot Morado"]
 	for i in range(MAX_PLAYERS):
 		room_slots.append({
 			"slot": i,
 			"peer_id": 0,
-			"name": bot_names[i],
+			"name": "Espacio vacío",
 			"ready": true,
 			"appearance": {},
 		})
+
+
+# Código de sala: la IP de la red local del anfitrión escrita en 7 letras/números
+# (base 32 sin letras confusas). Ej.: 192.168.1.34 → "TC-60N0-0H2".
+const CODE_ALPHABET := "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+
+static func ip_to_room_code(ip: String) -> String:
+	var parts := ip.split(".")
+	if parts.size() != 4:
+		return ""
+	var v := 0
+	for p in parts:
+		v = (v << 8) | (int(p) & 255)
+	var out := ""
+	for _i in range(7):
+		out = CODE_ALPHABET[v & 31] + out
+		v >>= 5
+	return "TC-%s-%s" % [out.substr(0, 4), out.substr(4, 3)]
+
+
+static func room_code_to_ip(code: String) -> String:
+	var c := code.strip_edges().to_upper().replace("TC", "").replace("-", "").replace(" ", "")
+	c = c.replace("O", "0").replace("I", "1").replace("L", "1")
+	if c.length() != 7:
+		return ""
+	var v := 0
+	for ch in c:
+		var d := CODE_ALPHABET.find(ch)
+		if d < 0:
+			return ""
+		v = (v << 5) | d
+	return "%d.%d.%d.%d" % [(v >> 24) & 255, (v >> 16) & 255, (v >> 8) & 255, v & 255]
+
+
+func get_room_code() -> String:
+	return ip_to_room_code(get_local_lan_ip())
+
+
+# El jugador cambió de carro en la sala: se lo cuenta al anfitrión.
+func update_local_appearance(appearance: Dictionary) -> void:
+	local_appearance = appearance.duplicate()
+	if not is_online:
+		return
+	if is_host:
+		room_slots[0]["appearance"] = local_appearance.duplicate()
+		_rpc_sync_room.rpc(room_slots, room_config)
+		room_state_changed.emit(room_slots, room_config, true)
+	else:
+		_rpc_client_appearance.rpc_id(1, local_appearance)
+
+
+@rpc("any_peer", "reliable")
+func _rpc_client_appearance(appearance: Dictionary) -> void:
+	if not is_host:
+		return
+	var sender_id := multiplayer.get_remote_sender_id()
+	for i in range(MAX_PLAYERS):
+		if int(room_slots[i]["peer_id"]) == sender_id:
+			room_slots[i]["appearance"] = appearance
+	_rpc_sync_room.rpc(room_slots, room_config)
+	room_state_changed.emit(room_slots, room_config, true)
 
 
 func get_local_lan_ip() -> String:
@@ -176,13 +237,12 @@ func _on_peer_connected(_peer_id: int) -> void:
 func _on_peer_disconnected(peer_id: int) -> void:
 	if not is_host:
 		return
-	var bot_names := ["Bot Rojo", "Bot Azul", "Bot Amarillo", "Bot Morado"]
 	for i in range(MAX_PLAYERS):
 		if int(room_slots[i]["peer_id"]) == peer_id:
 			room_slots[i] = {
 				"slot": i,
 				"peer_id": 0,
-				"name": bot_names[i],
+				"name": "Espacio vacío",
 				"ready": true,
 				"appearance": {},
 			}

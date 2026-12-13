@@ -443,6 +443,23 @@ func _apply_colors() -> void:
 		_mat_rim.albedo_color = rim_color
 
 
+# Las llantas grandes (Monster, Neón) crecen desde el eje y se hundían en el piso:
+# subimos todo el modelo lo justo para que la parte baja de las llantas toque y = 0.
+func _rest_wheels_on_floor() -> void:
+	if not is_instance_valid(_glb_root) or not is_inside_tree():
+		return
+	_glb_root.position.y = 0.0
+	var inv := global_transform.affine_inverse()
+	var lo := INF
+	for m in _glb_wheel_meshes:
+		var mi := m as MeshInstance3D
+		if is_instance_valid(mi):
+			var ab: AABB = (inv * mi.global_transform) * mi.get_aabb()
+			lo = minf(lo, ab.position.y)
+	if lo != INF:
+		_glb_root.position.y = -lo
+
+
 func _apply_style() -> void:
 	if not _built:
 		return
@@ -484,6 +501,7 @@ func _apply_style() -> void:
 				wp.scale = w_scale
 		if is_instance_valid(_glb_body_pivot):
 			_glb_body_pivot.position.y = body_lift
+		_rest_wheels_on_floor()
 		if _mat_neon:
 			_mat_neon.emission_energy_multiplier = 3.2 if wheel_style == WheelStyle.NEON_RING else 2.2
 

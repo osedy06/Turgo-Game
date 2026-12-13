@@ -13,6 +13,11 @@ var mode: CamMode = CamMode.TITLE
 var race_target: CarController
 var race_targets: Array[CarController] = []
 var garage_target: CarController = null
+# Encaje de la cámara del garaje con la plataforma de la imagen de fondo (taller_garaje.jpg).
+const GARAGE_PITCH_DEG := 17.0
+const GARAGE_DIST := 7.6
+const GARAGE_SHIFT_X := 1.75
+const GARAGE_SHIFT_Y := 0.45
 var build_focus: Vector3 = Vector3.ZERO
 var build_yaw_offset: float = 0.0
 
@@ -88,13 +93,12 @@ func _process(delta: float) -> void:
 			target_fov = 44.0
 
 		CamMode.GARAGE:
-			_title_angle += delta * 0.48
-			var g_center := garage_target.global_position if is_instance_valid(garage_target) else Vector3(0.0, 0.8, -7.5)
-			# El carro queda a la izquierda de la pantalla, lejos del panel del garaje.
-			var g_dir := Vector3(sin(_title_angle), 0.0, cos(_title_angle))
-			var g_right := Vector3.UP.cross(g_dir)
-			desired_look = g_center + g_right * 1.9 + Vector3(0.0, 0.45, 0.0)
-			target_pos = g_center + g_dir * 7.0 + Vector3(0.0, 2.4, 0.0)
+			# Cámara fija con el mismo ángulo de la foto del taller (fondo): el carro gira solo
+			# sobre la plataforma, a la izquierda de la pantalla, lejos del panel del garaje.
+			var g_center := garage_target.global_position if is_instance_valid(garage_target) else Vector3(0.0, 0.0, -7.2)
+			var g_pitch := deg_to_rad(GARAGE_PITCH_DEG)
+			target_pos = g_center + Vector3(0.0, sin(g_pitch), cos(g_pitch)) * GARAGE_DIST + Vector3(GARAGE_SHIFT_X, GARAGE_SHIFT_Y, 0.0)
+			desired_look = target_pos + Vector3(0.0, -sin(g_pitch), -cos(g_pitch)) * GARAGE_DIST
 			target_fov = 40.0
 
 		CamMode.BUILD:

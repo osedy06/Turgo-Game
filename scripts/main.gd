@@ -57,6 +57,10 @@ var racer_appearances: Array[Dictionary] = [
 	{"body": Color("#ef4444"), "secondary": Color("#f8fafc"), "neon": Color("#00f5d4"), "rim": Color("#e2e8f0"), "style": CarVisualBase.BodyStyle.SPORT, "wheels": CarVisualBase.WheelStyle.SPORT, "accessory": CarVisualBase.RoofAccessory.NONE},
 	{"body": Color("#eab308"), "secondary": Color("#f8fafc"), "neon": Color("#00f5d4"), "rim": Color("#1e293b"), "style": CarVisualBase.BodyStyle.FORMULA, "wheels": CarVisualBase.WheelStyle.SLICK_WIDE, "accessory": CarVisualBase.RoofAccessory.NONE},
 	{"body": Color("#16a34a"), "secondary": Color("#f8fafc"), "neon": Color("#ffd166"), "rim": Color("#ffd166"), "style": CarVisualBase.BodyStyle.OFFROAD, "wheels": CarVisualBase.WheelStyle.MONSTER, "accessory": CarVisualBase.RoofAccessory.NONE},
+	{"body": Color("#ec4899"), "secondary": Color("#0f172a"), "neon": Color("#38bdf8"), "rim": Color("#e2e8f0"), "style": CarVisualBase.BodyStyle.MUSCLE_V8, "wheels": CarVisualBase.WheelStyle.SPORT, "accessory": CarVisualBase.RoofAccessory.NONE},
+	{"body": Color("#0ea5e9"), "secondary": Color("#f8fafc"), "neon": Color("#ff4d2e"), "rim": Color("#1e293b"), "style": CarVisualBase.BodyStyle.SPORT, "wheels": CarVisualBase.WheelStyle.NEON_RING, "accessory": CarVisualBase.RoofAccessory.NONE},
+	{"body": Color("#f97316"), "secondary": Color("#0f172a"), "neon": Color("#22c55e"), "rim": Color("#ffd166"), "style": CarVisualBase.BodyStyle.MONSTER_3D, "wheels": CarVisualBase.WheelStyle.MONSTER, "accessory": CarVisualBase.RoofAccessory.NONE},
+	{"body": Color("#f8fafc"), "secondary": Color("#be123c"), "neon": Color("#a855f7"), "rim": Color("#e2e8f0"), "style": CarVisualBase.BodyStyle.FORMULA, "wheels": CarVisualBase.WheelStyle.SLICK_WIDE, "accessory": CarVisualBase.RoofAccessory.NONE},
 ]
 var scores: Dictionary = {} # CarController -> int
 var round_finish_order: Array[CarController] = []
@@ -69,6 +73,16 @@ var current_draft: Array[Dictionary] = []
 var parking_arena: ParkingArena = null
 var collapse_arena: CollapseArena = null
 var _garage_turntable: Node3D = null
+var start_menu: StartMenu = null
+var _classic_menu := false # el jugador abrió el menú anterior ("Más modos")
+var _garage_from_lobby := false
+var _menu_return_lobby := false
+# Fondo del garaje: la imagen del taller futurista de Edu detrás del carro.
+const GARAGE_BACKDROP_TEX := "res://assets/ui/edu/taller_garaje.jpg"
+var _garage_backdrop: CanvasLayer = null
+var _garage_shadow: MeshInstance3D = null
+var _garage_env_saved: Array = []
+var _garage_spin := 0.0
 var _scenic_islands: Array[Dictionary] = []
 var _scenic_rock_mat: StandardMaterial3D = null
 var _scenic_grass_mat: StandardMaterial3D = null
@@ -210,24 +224,61 @@ func _ready() -> void:
 	hud.continue_endless_pressed.connect(_continue_endless)
 	hud.new_match_pressed.connect(_start_build_race_mode)
 
+	_setup_start_menu()
 	hud.set_parkour_progress(progress.unlocked_worlds, progress.completed_worlds)
 	hud.update_room_state(net.room_slots, net.room_config, net.is_host)
 	_apply_season_theme("desierto")
 	_return_to_menu()
 
 
+# Menú de inicio y salas de espera con los diseños de Edu (scripts/start_menu.gd).
+func _setup_start_menu() -> void:
+	start_menu = StartMenu.new()
+	start_menu.name = "StartMenu"
+	start_menu.main_ref = self
+	add_child(start_menu)
+	start_menu.open_garage_pressed.connect(func():
+		_garage_from_lobby = start_menu.is_in_lobby()
+		start_menu.hide_all()
+		_open_garage())
+	start_menu.open_settings_pressed.connect(func(): settings_panel.open())
+	start_menu.open_classic_pressed.connect(func():
+		start_menu.hide_all()
+		_classic_menu = true
+		hud.show_title_screen())
+	start_menu.launch_local.connect(func(cfg: Dictionary):
+		_menu_return_lobby = true
+		_launch_mode_from_config(cfg))
+	start_menu.human_count_changed.connect(_on_player_count_changed)
+	start_menu.car_style_changed.connect(func(st: int):
+		racer_appearances[0]["style"] = st
+		_apply_appearance_to_racer(0)
+		_save_garage()
+		net.update_local_appearance(racer_appearances[0]))
+	start_menu.host_room.connect(func(p_name: String):
+		net.host_room(p_name, racer_appearances[0]))
+	start_menu.join_room.connect(func(ip: String, p_name: String):
+		net.join_room(ip, p_name, racer_appearances[0]))
+	start_menu.leave_room.connect(_on_leave_room_pressed)
+	start_menu.toggle_ready.connect(func(): net.toggle_local_ready())
+	start_menu.host_start.connect(func():
+		_menu_return_lobby = true
+		net.host_start_match())
+	start_menu.room_config_changed.connect(func(cfg: Dictionary): net.update_room_config(cfg))
+
+
 func _init_racers() -> void:
 	racers.clear()
 	racers.append(car_p1)
-	for i in range(1, 4):
+	for i in range(1, NetworkManager.MAX_PLAYERS):
 		var extra_car := CAR_SCENE.instantiate() as CarController
 		extra_car.name = "Racer_%d" % (i + 1)
 		add_child(extra_car)
 		racers.append(extra_car)
 	all_cars = racers.duplicate()
 
-	var lane_offsets := [0.0, -1.35, 1.35, 0.45]
-	var skills := [1.0, 0.96, 0.92, 0.89]
+	var lane_offsets := [0.0, -1.35, 1.35, 0.45, -0.45, 0.9, -0.9, 1.8]
+	var skills := [1.0, 0.96, 0.92, 0.89, 0.87, 0.85, 0.83, 0.81]
 	for i in range(racers.size()):
 		var c := racers[i]
 		_apply_appearance_to_racer(i)
@@ -319,7 +370,8 @@ func _show_garage_turntable(show: bool) -> void:
 		_garage_turntable = Node3D.new()
 		_garage_turntable.name = "GarageTurntable"
 		_garage_turntable.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
-		_garage_turntable.position = Vector3(0.0, 0.05, -7.2)
+		# El disco mide 0.22 de alto: su cara de arriba queda en y = 0, donde se apoya el carro.
+		_garage_turntable.position = Vector3(0.0, -0.11, -7.2)
 		add_child(_garage_turntable)
 
 		var base_mat := StandardMaterial3D.new()
@@ -375,12 +427,76 @@ func _show_garage_turntable(show: bool) -> void:
 
 	if is_instance_valid(_garage_turntable):
 		_garage_turntable.visible = show
+	_set_garage_backdrop(show)
 	# Sala de exhibición limpia: se oculta la pista y el paisaje mientras estás en el garaje.
 	var scenic := get_node_or_null("ScenicBackdrop") as Node3D
 	if scenic:
 		scenic.visible = not show
 	if is_instance_valid(track_manager):
 		track_manager.visible = not show
+
+
+# Muestra la foto del taller como fondo: el 3D del showroom se oculta (menos las luces)
+# y el carro se dibuja encima, apoyado sobre la plataforma circular de la imagen.
+func _set_garage_backdrop(show: bool) -> void:
+	if show and not is_instance_valid(_garage_backdrop):
+		_garage_backdrop = CanvasLayer.new()
+		_garage_backdrop.layer = -10
+		var tr := TextureRect.new()
+		tr.texture = load(GARAGE_BACKDROP_TEX)
+		tr.set_anchors_preset(Control.PRESET_FULL_RECT)
+		tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_garage_backdrop.add_child(tr)
+		add_child(_garage_backdrop)
+		# Sombra suave bajo el carro para que no parezca flotando sobre la foto
+		_garage_shadow = MeshInstance3D.new()
+		var pm := PlaneMesh.new()
+		pm.size = Vector2(5.2, 5.2)
+		_garage_shadow.mesh = pm
+		var g := Gradient.new()
+		g.set_color(0, Color(0, 0, 0, 0.78))
+		g.set_color(1, Color(0, 0, 0, 0.0))
+		var gt := GradientTexture2D.new()
+		gt.gradient = g
+		gt.fill = GradientTexture2D.FILL_RADIAL
+		gt.fill_from = Vector2(0.5, 0.5)
+		gt.fill_to = Vector2(0.5, 0.0)
+		var sm := StandardMaterial3D.new()
+		sm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		sm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		sm.albedo_texture = gt
+		_garage_shadow.material_override = sm
+		_garage_shadow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_garage_shadow.position = Vector3(0.0, 0.01, -7.2)
+		_garage_shadow.scale = Vector3(1.0, 1.0, 0.62)
+		add_child(_garage_shadow)
+	if is_instance_valid(_garage_backdrop):
+		_garage_backdrop.visible = show
+	if is_instance_valid(_garage_shadow):
+		_garage_shadow.visible = show
+	# Del showroom 3D solo quedan las luces: la foto ya trae piso, plataforma y paredes.
+	if is_instance_valid(_garage_turntable):
+		for ch in _garage_turntable.find_children("*", "GeometryInstance3D", true, false):
+			(ch as GeometryInstance3D).visible = not show
+	var env: Environment = weather._world_env.environment if weather and is_instance_valid(weather._world_env) else null
+	if env:
+		if show and _garage_env_saved.is_empty():
+			_garage_env_saved = [env.background_mode, env.fog_enabled, env.volumetric_fog_enabled]
+			env.background_mode = Environment.BG_CANVAS
+			env.fog_enabled = false
+			env.volumetric_fog_enabled = false
+		elif not show and not _garage_env_saved.is_empty():
+			env.background_mode = _garage_env_saved[0]
+			env.fog_enabled = _garage_env_saved[1]
+			env.volumetric_fog_enabled = _garage_env_saved[2]
+			_garage_env_saved = []
+	if not show:
+		_garage_spin = 0.0
+		for c in all_cars:
+			if is_instance_valid(c) and is_instance_valid(c._visual_root):
+				c._visual_root.rotation.y = 0.0
 
 
 # Piso oscuro, paredes curvas y focos de estudio para que el carro luzca solo.
@@ -527,8 +643,12 @@ func _configure_roster() -> void:
 		_apply_bot_difficulty()
 		return
 
-	var names_1p := ["Jugador 1", "Bot Azul", "Bot Amarillo", "Bot Morado"]
-	var names_2p := ["Jugador 1", "Jugador 2", "Bot Amarillo", "Bot Morado"]
+	var names_1p := ["Jugador 1"]
+	var names_2p := ["Jugador 1", "Jugador 2"]
+	for k in range(1, all_cars.size()):
+		names_1p.append("Piloto %d" % (k + 1))
+		if k >= 2:
+			names_2p.append("Piloto %d" % (k + 1))
 
 	var human_targets: Array[CarController] = []
 	for i in range(all_cars.size()):
@@ -662,11 +782,17 @@ func _on_join_room_pressed(ip: String, p_name: String, port: int) -> void:
 
 func _on_leave_room_pressed() -> void:
 	net.leave_room()
+	# Online la sala reemplaza tu diseño por el que tenía tu puesto: volvemos al guardado
+	_load_garage()
+	for i in range(2):
+		_apply_appearance_to_racer(i)
 	_configure_roster()
 
 
 func _on_net_room_state_changed(slots: Array[Dictionary], cfg: Dictionary, is_host_flag: bool) -> void:
 	hud.update_room_state(slots, cfg, is_host_flag)
+	if is_instance_valid(start_menu):
+		start_menu.update_room(slots, cfg, net.is_online, is_host_flag, net.my_slot_index)
 	var room_season: String = str(cfg.get("season", active_season))
 	if room_season != active_season:
 		_apply_season_theme(room_season)
@@ -674,6 +800,9 @@ func _on_net_room_state_changed(slots: Array[Dictionary], cfg: Dictionary, is_ho
 
 func _on_net_connection_status_changed(status_text: String, connected: bool, is_host_flag: bool) -> void:
 	hud.update_room_status(status_text, connected, is_host_flag)
+	if is_instance_valid(start_menu):
+		start_menu.update_room(net.room_slots, net.room_config, connected, is_host_flag, net.my_slot_index)
+		start_menu.show_connection_status(status_text, connected)
 	if not connected and state != GameState.MENU and state != GameState.GARAGE:
 		_return_to_menu()
 
@@ -740,6 +869,8 @@ func _apply_bot_difficulty() -> void:
 
 
 func _launch_mode_from_config(cfg: Dictionary) -> void:
+	if is_instance_valid(start_menu):
+		start_menu.hide_all()
 	bot_difficulty = str(cfg.get("difficulty", bot_difficulty))
 	var sea: String = str(cfg.get("season", active_season))
 	_apply_season_theme(sea)
@@ -922,6 +1053,10 @@ func _reset_scores() -> void:
 
 
 func _process(delta: float) -> void:
+	if state == GameState.GARAGE and is_instance_valid(cam.garage_target):
+		# El carro gira despacio sobre la plataforma del taller (la cámara queda fija)
+		_garage_spin = wrapf(_garage_spin + delta * 0.45, 0.0, TAU)
+		cam.garage_target._visual_root.rotation.y = _garage_spin + 0.6
 	if state == GameState.MENU and weather:
 		weather.update_weather(delta, Vector3(0.0, 2.0, -8.0), [], null, false)
 	if state in [GameState.RACE, GameState.PARKING_ACTIVE, GameState.COUNTDOWN] and is_instance_valid(_scenic_ocean_mesh) and is_instance_valid(_get_local_car()):
@@ -1074,6 +1209,11 @@ func _on_pause_respawn() -> void:
 
 
 func _leave_to_menu() -> void:
+	if state == GameState.MENU and _classic_menu:
+		_classic_menu = false
+	elif state == GameState.MENU and is_instance_valid(start_menu) and start_menu.visible:
+		return
+	_menu_return_lobby = false if state == GameState.MENU else _menu_return_lobby
 	pause_menu.close()
 	get_tree().paused = false
 	if net != null and net.is_online:
@@ -1098,6 +1238,18 @@ func _return_to_menu() -> void:
 	_place_racers_on_grid(track_manager.get_spawn_transforms())
 	cam.mode = GameCamera.CamMode.TITLE
 	hud.show_title_screen()
+	if is_instance_valid(start_menu):
+		if _classic_menu:
+			start_menu.hide_all()
+		else:
+			hud._title_overlay.visible = false
+			if _garage_from_lobby or (_menu_return_lobby and net.is_online):
+				start_menu.show_lobby()
+			elif _menu_return_lobby:
+				start_menu.show_lobby()
+			else:
+				start_menu.show_home()
+		_garage_from_lobby = false
 
 
 # =========================================================================
@@ -2160,7 +2312,7 @@ func _format_podium_text() -> String:
 	var lines := PackedStringArray()
 	for i in range(sorted.size()):
 		var c := sorted[i]
-		lines.append("%s  %s — %d pts" % [medals[i], c.player_name, int(scores.get(c, 0))])
+		lines.append("%s  %s — %d pts" % [medals[i] if i < medals.size() else ("%d°" % (i + 1)), c.player_name, int(scores.get(c, 0))])
 	return "\n".join(lines)
 
 

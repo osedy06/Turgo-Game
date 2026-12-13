@@ -44,6 +44,10 @@ func get_spawn_transforms() -> Array[Transform3D]:
 		Transform3D(Basis.IDENTITY, Vector3(2.4, 0.65, 2.5)),
 		Transform3D(Basis(Vector3.UP, PI), Vector3(-2.4, 0.65, -2.5)),
 		Transform3D(Basis(Vector3.UP, PI), Vector3(2.4, 0.65, -2.5)),
+		Transform3D(Basis.IDENTITY, Vector3(-2.4, 0.65, 6.1)),
+		Transform3D(Basis.IDENTITY, Vector3(2.4, 0.65, 6.1)),
+		Transform3D(Basis(Vector3.UP, PI), Vector3(-2.4, 0.65, -6.1)),
+		Transform3D(Basis(Vector3.UP, PI), Vector3(2.4, 0.65, -6.1)),
 	]
 
 

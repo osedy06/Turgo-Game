@@ -181,7 +181,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	if not (event is InputEventKey and event.pressed and not event.echo):
 		return
 
-	if event.keycode == KEY_ESCAPE and not _title_overlay.visible:
+	if event.keycode == KEY_ESCAPE:
 		# main.gd decide: en partida abre la pausa, en menús vuelve al inicio.
 		escape_pressed.emit()
 		return

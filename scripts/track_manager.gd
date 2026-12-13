@@ -689,6 +689,11 @@ func get_spawn_transforms() -> Array[Transform3D]:
 		Transform3D(Basis.IDENTITY, Vector3(2.4, 0.65, -8.2)),
 		Transform3D(Basis.IDENTITY, Vector3(-2.4, 0.65, -4.6)),
 		Transform3D(Basis.IDENTITY, Vector3(2.4, 0.65, -4.6)),
+		# Jugadores 5 a 8 (salas online de hasta 8)
+		Transform3D(Basis.IDENTITY, Vector3(-2.4, 0.65, -1.0)),
+		Transform3D(Basis.IDENTITY, Vector3(2.4, 0.65, -1.0)),
+		Transform3D(Basis.IDENTITY, Vector3(-2.4, 0.65, -11.8)),
+		Transform3D(Basis.IDENTITY, Vector3(2.4, 0.65, -11.8)),
 	]
 
 
