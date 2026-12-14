@@ -781,6 +781,12 @@ func _physics_process(delta: float) -> void:
 			grip = lerpf(grip, dg * weather_grip_mult * sqrt(track_grip), _drift_blend)
 		var spd_before := Vector2(fwd_speed, lat_speed).length()
 		lat_speed = lerpf(lat_speed, 0.0, clampf(grip * delta, 0.0, 1.0))
+		if ClimbRouteBuilder.slide_active and not is_on_ice:
+			# Parkour: en las curvas inclinadas (peralte / contraperalte) el carro resbala hacia abajo
+			var sfn := global_transform.basis.inverse() * get_floor_normal()
+			if absf(sfn.x) > 0.2:
+				# Lento resbala más; con velocidad el carro se sostiene mejor en la curva
+				lat_speed += sfn.x * 24.0 * clampf(1.4 - absf(fwd_speed) / 20.0, 0.3, 1.0) * delta
 		if _drift_blend > 0.0 and fwd_speed > 0.0 and _knockback_timer <= 0.0:
 			# En derrape la velocidad se conserva: el carro desliza largo en vez de frenarse
 			var spd_after := Vector2(fwd_speed, lat_speed).length()
@@ -1177,7 +1183,7 @@ func _ai_corner_speed_limit() -> float:
 		if ang < 0.02:
 			continue
 		var r := ((d1.length() + d2.length()) * 0.5) / ang
-		var v_c := sqrt(grip * r) * 0.85
+		var v_c := sqrt(grip * r) * 0.7
 		lim = minf(lim, sqrt(v_c * v_c + 2.0 * 10.0 * dist))
 	return lim
 

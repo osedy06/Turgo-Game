@@ -578,12 +578,24 @@ static func lane_scale_for_width(w: float) -> float:
 
 
 static var _cur_tags: Dictionary = {}
+static var slide_active := false # parkour: el carro resbala en las curvas inclinadas
 static var _cur_banks: Dictionary = {}
 
 
 static func build_pieces(route: Dictionary, theme_id: String) -> Array[TrackPiece]:
 	_cur_tags = route.get("tags", {})
-	_cur_banks = route.get("banks", {})
+	# Peralte suavizado: entra y sale en ~8 m (un cambio brusco lanzaba el carro)
+	var raw: Dictionary = route.get("banks", {})
+	_cur_banks = {}
+	for k in raw.keys():
+		for j in range(-2, 3):
+			var q: int = int(k) + j
+			if _cur_banks.has(q):
+				continue
+			var sum := 0.0
+			for t in range(-2, 3):
+				sum += float(raw.get(q + t, 0.0))
+			_cur_banks[q] = sum / 5.0
 	var samples: PackedVector3Array = route["samples"]
 	var kinds: PackedInt32Array = route["kinds"]
 	var widths: PackedFloat32Array = route["widths"]
@@ -833,6 +845,10 @@ static func _build_piece_mesh(p: TrackPiece, samples: PackedVector3Array, kinds:
 	for i in range(s, e):
 		if kinds[i] in NODRAW:
 			continue
+		# El contenedor termina donde termina: el tramo hacia el hueco no se dibuja (antes el
+		# piso invisible se estiraba 2 m sobre el vacío y se pasaba "como si nada")
+		if kinds[i] == Kind.CONT and kinds[i + 1] == Kind.PGAP:
+			continue
 		var f0 := RaceTrackBuilder.frame_at(samples, i)
 		var f1 := RaceTrackBuilder.frame_at(samples, i + 1)
 		var w0 := widths[i] * 0.5
@@ -843,7 +859,7 @@ static func _build_piece_mesh(p: TrackPiece, samples: PackedVector3Array, kinds:
 		var lr1 := inv.basis * f1.basis.x
 		# Peralte: el borde de afuera de la curva sube (curva peraltada / horquilla)
 		var bk0 := deg_to_rad(float(_cur_banks.get(i, 0.0)))
-		var bk1 := deg_to_rad(float(_cur_banks.get(i + 1, _cur_banks.get(i, 0.0))))
+		var bk1 := deg_to_rad(float(_cur_banks.get(i + 1, 0.0)))
 		var lup := inv.basis * Vector3.UP
 		if absf(bk0) > 0.001:
 			lr0 = lr0 * cos(bk0) - lup * sin(bk0)
@@ -942,6 +958,8 @@ static func _build_piece_mesh(p: TrackPiece, samples: PackedVector3Array, kinds:
 				mi.visible = false
 			else:
 				p._all_meshes.append(mi)
+			if str(key).begins_with("kside"):
+				continue # costados de las piezas del kit (con peralte se tuercen): sin colisión
 			var col := CollisionShape3D.new()
 			col.shape = mi.mesh.create_trimesh_shape()
 			body.add_child(col)
@@ -979,7 +997,7 @@ static func _build_piece_mesh(p: TrackPiece, samples: PackedVector3Array, kinds:
 # o bajan (bajadas, caídas), unidos por plataformas de esquina (90° o vuelta en U) dentro
 # de una huella chica: la ruta se apila hacia arriba. Muchos tramos tienen un segundo
 # carril al lado (saltos o vigas) que llega a la misma esquina.
-const T_HALF := 46.0 # cada torre del campo ocupa como máximo un cuadrado de 92 m
+const T_HALF := 56.0 # cada torre del campo ocupa como máximo un cuadrado de 92 m
 const FIELD_HALF := 290.0 # el campo entero (varias torres unidas) cabe en 480 m
 const T_PAD_W := 11.5 # plataformas chicas: hay que frenar y girar con precisión
 const T_LANE_W := 3.7 # Parte 39 (Edu): carreteras casi al ras del carro
@@ -1425,9 +1443,8 @@ static func _tw_run(w: Dictionary, rng: RandomNumberGenerator, t: String, m: int
 			_tw_seg_run(w, 3, Kind.RAMP, lw, 0.1)
 			var k2 := 0
 			while k2 + 6 <= m + 4:
-				_tw_seg_run(w, 4, Kind.CONT, cw, 0.12)
-				_tw_push(w, Kind.PGAP, 0.0, -0.3)
-				_tw_push(w, Kind.PGAP, 0.0, -0.3)
+				_tw_seg_run(w, 5, Kind.CONT, cw, 0.12)
+				_tw_push(w, Kind.PGAP, 0.0, -0.5) # 4 m de vacío entre contenedores
 				k2 += 6
 			_tw_seg_run(w, 3, Kind.CONT, cw, 0.1)
 		"salto_contenedor":
@@ -1437,8 +1454,7 @@ static func _tw_run(w: Dictionary, rng: RandomNumberGenerator, t: String, m: int
 			for gy in [0.0, -0.2, -0.3, -0.4, -0.5, -0.6]:
 				_tw_push(w, Kind.GAP, 0.0, gy)
 			_tw_seg_run(w, 6, Kind.CONT, 4.0 - 0.05 * float(d), 0.0)
-			_tw_push(w, Kind.PGAP, 0.0, -0.3)
-			_tw_push(w, Kind.PGAP, 0.0, -0.3)
+			_tw_push(w, Kind.PGAP, 0.0, -0.5)
 			_tw_seg_run(w, 5, Kind.CONT, 3.4 - 0.05 * float(d), 0.12)
 			_tw_seg_run(w, 3, Kind.RAMP, lw, 0.1)
 		"vigas_l":
@@ -1471,10 +1487,12 @@ static func _tw_run(w: Dictionary, rng: RandomNumberGenerator, t: String, m: int
 			var zz := 1.0 if rng.randf() < 0.5 else -1.0
 			w["heading"] = float(w["heading"]) + 45.0 * zz
 			for q in range(5 + mini(2, d / 2)):
-				_tw_seg_run(w, 4, Kind.CONT, cw2, 0.08)
+				_tw_seg_run(w, 5, Kind.CONT, cw2, 0.08)
 				zz = -zz
-				w["heading"] = float(w["heading"]) + 90.0 * zz
+				# Hueco en la punta: el siguiente contenedor sale de lado (90°), hay que girar y brincar
+				w["heading"] = float(w["heading"]) + 45.0 * zz
 				_tw_push(w, Kind.PGAP, 0.0, -0.35)
+				w["heading"] = float(w["heading"]) + 45.0 * zz
 			w["heading"] = float(w["heading"]) - 45.0 * zz
 			_tw_seg_run(w, 4, Kind.CONT, cw2, 0.06)
 			_tw_seg_run(w, 3, Kind.RAMP, lw, 0.06)
@@ -1485,10 +1503,18 @@ static func _tw_run(w: Dictionary, rng: RandomNumberGenerator, t: String, m: int
 			var smp2: PackedVector3Array = w["samples"]
 			var p0i := smp2.size()
 			var np := rng.randi_range(6, 10)
-			_tw_seg_run(w, 4 * np + 4, Kind.FLAT, pw, 0.07)
+			# Dos filas de péndulos con una curva en medio (una sola fila no cabe en la torre)
+			var n1 := np / 2
+			_tw_seg_run(w, 4 * n1 + 2, Kind.FLAT, pw, 0.07)
+			var smp_a: PackedVector3Array = w["samples"]
+			var p1i := smp_a.size()
+			_tw_arc_grade(w, 8.0, 90.0, 1.0 if rng.randf() < 0.5 else -1.0, Kind.FLAT, pw + 0.6, 0.03)
+			var smp_b: PackedVector3Array = w["samples"]
+			var p2i := smp_b.size()
+			_tw_seg_run(w, 4 * (np - n1) + 2, Kind.FLAT, pw, 0.07)
 			var smp3: PackedVector3Array = w["samples"]
 			for j in range(np):
-				var q := p0i + 4 + 4 * j
+				var q := p0i + 2 + 4 * j if j < n1 else p2i + 2 + 4 * (j - n1)
 				var fq2 := RaceTrackBuilder.frame_at(smp3, q)
 				(w["movers"] as Array).append({"kind": "pendulo", "pos": smp3[q], "fwd": -fq2.basis.z,
 					"amp": 0.95, "period": rng.randf_range(1.8, 2.4) - 0.04 * float(d), "phase": rng.randf() * TAU, "len": 9.0})
@@ -1578,38 +1604,46 @@ static func _tw_run(w: Dictionary, rng: RandomNumberGenerator, t: String, m: int
 			var icy2 := rng.randf() < 0.55
 			if icy2:
 				w["tag_now"] = "ice"
-			_tw_arc_grade(w, rng.randf_range(15.0, 19.0), rng.randf_range(200.0, 300.0), sd5, Kind.RAMP, lw - 0.3, -0.13)
+			_tw_arc_grade(w, rng.randf_range(15.0, 19.0), rng.randf_range(200.0, 300.0), sd5, Kind.RAMP, (lw + 0.2) if icy2 else (lw - 0.3), -0.13)
 			w["tag_now"] = ""
 			if icy2:
 				(w["ice"] as Array).append([ice_b, (w["samples"] as PackedVector3Array).size() - 1])
-			_tw_seg_run(w, 4, Kind.RAMP, lw, 0.06)
+			# Tramo para frenar al salir del hielo (si no, de bajada se sale derecho de la esquina)
+			_tw_seg_run(w, 9 if icy2 else 4, Kind.RAMP, (lw + 1.0) if icy2 else lw, 0.02 if icy2 else 0.06)
 		"saltos":
 			# 4 saltos seguidos de rampa en rampa, separados y a distintos niveles: hay que calcular
-			var lv := [-1.6, 0.8, -0.9, 0.4]
+			var lv := [-1.6, 0.3, -0.9, -0.2]
 			for j in range(lv.size()):
 				var jj := rng.randi_range(j, lv.size() - 1)
 				var tmp: float = lv[j]
 				lv[j] = lv[jj]
 				lv[jj] = tmp
 			_tw_seg_run(w, 8, Kind.FLAT, lw + 0.6, 0.03)
+			var sdj := 1.0 if rng.randf() < 0.5 else -1.0
 			for j in range(4):
 				_tw_seg_run(w, 2, Kind.KICK, lw + 0.6, KICK_GRADE)
 				var ng := rng.randi_range(4, 5)
 				var lvl: float = lv[j]
 				for g in range(ng):
 					_tw_push(w, Kind.GAP, 0.0, lvl / float(ng))
-				_tw_seg_run(w, 3, Kind.LAND, lw + 1.0, 0.0)
+				# Aterrizaje de 12 m: a toda velocidad te pasas, hay que llegar medido (~45-55 km/h)
+				_tw_seg_run(w, 6, Kind.LAND, lw + 1.0, 0.0)
+				if j == 1:
+					# Después del 2º salto la ruta dobla (así los 4 saltos caben en la torre)
+					_tw_arc_grade(w, 8.0, 90.0, sdj, Kind.FLAT, lw + 1.0, 0.03)
 				_tw_seg_run(w, 4 if j < 3 else 3, Kind.FLAT, lw + 0.6, 0.1)
 		"curva_peraltada":
 			# Kit 21: curva peraltada de asfalto con bordillos (se puede tomar rápido si sigues el peralte)
 			var sd6 := 1.0 if rng.randf() < 0.5 else -1.0
 			w["tag_now"] = "kit"
 			_tw_seg_run(w, 4, Kind.FLAT, lw + 1.0, 0.1)
-			w["bank_now"] = 9.0 * sd6
+			# Peralte fuerte (32°) o contraperalte (inclinada hacia afuera): resbala
+			var bank := 32.0 if rng.randf() < 0.6 else -14.0
+			w["bank_now"] = bank * 0.45 * sd6
 			_tw_arc_grade(w, 2.0, 1.0, sd6, Kind.FLAT, lw + 1.0, 0.1)
-			w["bank_now"] = 20.0 * sd6
+			w["bank_now"] = bank * sd6
 			_tw_arc_grade(w, rng.randf_range(13.0, 16.0), rng.randf_range(120.0, 170.0), sd6, Kind.FLAT, lw + 1.0, 0.1)
-			w["bank_now"] = 9.0 * sd6
+			w["bank_now"] = bank * 0.45 * sd6
 			_tw_seg_run(w, 1, Kind.FLAT, lw + 1.0, 0.1)
 			w["bank_now"] = 0.0
 			_tw_seg_run(w, 4, Kind.FLAT, lw + 1.0, 0.1)
@@ -1626,9 +1660,13 @@ static func _tw_run(w: Dictionary, rng: RandomNumberGenerator, t: String, m: int
 			w["tag_now"] = "kit"
 			_tw_seg_run(w, 4, Kind.FLAT, lw + 0.4, 0.1)
 			var c0 := (w["samples"] as PackedVector3Array).size()
+			w["bank_now"] = 18.0 * sd7
 			_tw_arc_grade(w, 7.0, 55.0, sd7, Kind.FLAT, lw + 0.4, 0.09)
+			w["bank_now"] = -18.0 * sd7
 			_tw_arc_grade(w, 7.0, 110.0, -sd7, Kind.FLAT, lw + 0.4, 0.09)
+			w["bank_now"] = 18.0 * sd7
 			_tw_arc_grade(w, 7.0, 55.0, sd7, Kind.FLAT, lw + 0.4, 0.09)
+			w["bank_now"] = 0.0
 			var cs: PackedVector3Array = w["samples"]
 			for q in range(c0, cs.size(), 3):
 				var fq3 := RaceTrackBuilder.frame_at(cs, q)
@@ -1640,14 +1678,16 @@ static func _tw_run(w: Dictionary, rng: RandomNumberGenerator, t: String, m: int
 			var sd8 := 1.0 if rng.randf() < 0.5 else -1.0
 			w["tag_now"] = "kit"
 			_tw_seg_run(w, 7, Kind.FLAT, lw + 0.4, 0.12)
-			_tw_arc_grade(w, 5.5, 90.0, sd8, Kind.FLAT, lw + 0.8, 0.06)
+			w["bank_now"] = (26.0 if rng.randf() < 0.6 else -12.0) * sd8
+			_tw_arc_grade(w, 7.0, 90.0, sd8, Kind.FLAT, lw + 0.8, 0.06)
+			w["bank_now"] = 0.0
 			_tw_seg_run(w, 7, Kind.FLAT, lw + 0.4, 0.12)
 		"horquilla":
 			# Kit 03: horquilla de 180° con algo de peralte
 			var sd9 := 1.0 if rng.randf() < 0.5 else -1.0
 			w["tag_now"] = "kit"
 			_tw_seg_run(w, 6, Kind.FLAT, lw + 0.6, 0.12)
-			w["bank_now"] = 10.0 * sd9
+			w["bank_now"] = (24.0 if rng.randf() < 0.6 else -12.0) * sd9
 			_tw_arc_grade(w, rng.randf_range(8.0, 10.0), 180.0, sd9, Kind.FLAT, lw + 0.8, 0.1)
 			w["bank_now"] = 0.0
 			_tw_seg_run(w, 6, Kind.FLAT, lw + 0.6, 0.12)
@@ -1909,7 +1949,7 @@ static func build_tower_decor(route: Dictionary, rng: RandomNumberGenerator) -> 
 			while i1 + 1 < samples.size() - 1 and kinds[i1 + 1] == Kind.CONT:
 				i1 += 1
 			var pa := samples[i0]
-			var pb := samples[i1 + 1]
+			var pb := samples[i1 + 1] if kinds[i1 + 1] != Kind.PGAP else samples[i1]
 			var dd := pb - pa
 			var cn2: String = cont_names[ci % 3]
 			ci += 1

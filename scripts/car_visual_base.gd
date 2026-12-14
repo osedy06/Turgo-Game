@@ -505,6 +505,101 @@ func _apply_colors() -> void:
 		_mat_rim.albedo_color = rim_color
 
 
+static func _wheel_profile(mi: MeshInstance3D, xf: Transform3D) -> Dictionary:
+	# Radio máximo del perfil por sectores (en el espacio del eje): mide qué tan redonda es
+	var bins: Array[float] = []
+	bins.resize(24)
+	bins.fill(0.0)
+	var x0 := INF
+	var x1 := -INF
+	for si in range(mi.mesh.get_surface_count()):
+		var verts: PackedVector3Array = mi.mesh.surface_get_arrays(si)[Mesh.ARRAY_VERTEX]
+		var step := maxi(1, verts.size() / 4000)
+		for q in range(0, verts.size(), step):
+			var p := xf * verts[q]
+			x0 = minf(x0, p.x)
+			x1 = maxf(x1, p.x)
+			var b := int(fposmod(atan2(p.z, p.y), TAU) / TAU * 24.0) % 24
+			bins[b] = maxf(bins[b], Vector2(p.y, p.z).length())
+	var lo := 99.0
+	var hi := 0.0
+	for r in bins:
+		lo = minf(lo, r)
+		hi = maxf(hi, r)
+	var sorted := bins.duplicate()
+	sorted.sort()
+	return {"round": hi - lo, "r": hi, "med": sorted[sorted.size() / 2], "w": x1 - x0}
+
+
+static func _fix_unround_wheels(pivots: Array[Node3D], meshes: Array[Node3D], spinners: Array[Node3D]) -> void:
+	# Algunas llantas traseras de los carros de Edu vienen deformes (pedazos de guardafango
+	# pegados, partes cortadas): al girar parecían saltar. Se cambian por la llanta delantera
+	# del mismo lado, que sí es redonda, a la misma altura de eje y con el ancho original.
+	if meshes.size() < 4:
+		return
+	var prof: Array = []
+	for k in range(meshes.size()):
+		var mi := meshes[k] as MeshInstance3D
+		prof.append(_wheel_profile(mi, mi.transform) if mi and mi.mesh else {"round": 99.0, "r": 0.0, "w": 0.0})
+	for k in range(meshes.size()):
+		var pk: Dictionary = prof[k]
+		if float(pk["round"]) <= 0.045:
+			continue
+		var donor := -1
+		for cand in [k % 2, (k + 1) % 2, 2 + k % 2, 2 + (k + 1) % 2]:
+			if cand != k and float((prof[cand] as Dictionary)["round"]) <= 0.03:
+				donor = cand
+				break
+		if donor < 0:
+			continue
+		var dm := meshes[donor] as MeshInstance3D
+		var km := meshes[k] as MeshInstance3D
+		# Centro largo (Z) del arco de la llanta original: su caja sí cae en el guardafango
+		var oab := km.get_aabb()
+		var cz := (km.transform * (oab.position + oab.size * 0.5)).z + spinners[k].position.z
+		spinners[k].position.z = cz
+		km.mesh = dm.mesh
+		var pd: Dictionary = prof[donor]
+		var wr := clampf(float(pk["w"]) / maxf(0.05, float(pd["w"])), 0.8, 1.5)
+		# Radio real de la llanta deforme (la mayoría de su contorno), no el de los pedazos sueltos
+		var rr := clampf(float(pk["med"]), float(pd["r"]) * 0.95, float(pd["r"]) * 1.2)
+		var sc := rr / maxf(0.05, float(pd["r"]))
+		var xf := dm.transform
+		if (donor % 2) != (k % 2):
+			# Del otro lado: espejo en X para que el rin mire hacia afuera
+			xf = Transform3D(Basis.from_scale(Vector3(-1.0, 1.0, 1.0)), Vector3.ZERO) * xf
+		xf = Transform3D(Basis.from_scale(Vector3(wr, sc, sc)), Vector3.ZERO) * xf
+		km.transform = xf
+		# Eje a la altura que deja la llanta apoyada en el mismo piso que la buena
+		var donor_c := pivots[donor].position.y + spinners[donor].position.y
+		spinners[k].position.y = donor_c - float(pd["r"]) + rr - pivots[k].position.y
+
+
+static func _wheel_axle_center(mi: MeshInstance3D, xf: Transform3D, fallback: Vector3) -> Vector3:
+	# Círculo mínimo (aprox. Badoiu-Clarkson) del perfil Y-Z de la llanta
+	var pts: Array[Vector2] = []
+	for si in range(mi.mesh.get_surface_count()):
+		var arr := mi.mesh.surface_get_arrays(si)
+		var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+		var step := maxi(1, verts.size() / 4000)
+		for q in range(0, verts.size(), step):
+			var p := xf * verts[q]
+			pts.append(Vector2(p.y, p.z))
+	if pts.size() < 8:
+		return fallback
+	var c := Vector2(fallback.y, fallback.z)
+	for it in range(1, 400):
+		var far := c
+		var best := -1.0
+		for p in pts:
+			var dd := c.distance_squared_to(p)
+			if dd > best:
+				best = dd
+				far = p
+		c += (far - c) / float(it + 1)
+	return Vector3(fallback.x, c.x, c.y)
+
+
 # Las llantas grandes (Monster, Neón) crecen desde el eje y se hundían en el piso:
 # subimos todo el modelo lo justo para que la parte baja de las llantas toque y = 0.
 func _rest_wheels_on_floor() -> void:
@@ -904,6 +999,10 @@ func _ensure_glb_loaded(style: BodyStyle) -> Dictionary:
 			if mi and mi.mesh:
 				var ab := mi.get_aabb()
 				var c := wnode.transform * (ab.position + ab.size * 0.5)
+				# La malla de la llanta (hecha con IA) no es perfectamente redonda: el centro de su
+				# caja quedaba hasta 13 cm fuera del eje real y la llanta "saltaba" al girar.
+				# Se usa el centro del círculo mínimo que contiene el perfil de la llanta.
+				c = _wheel_axle_center(mi, wnode.transform, c)
 				c.x = 0.0 # el eje lateral queda donde estaba (solo se centra alto y largo)
 				spinner.position = c
 				wnode.position = -c
@@ -911,6 +1010,7 @@ func _ensure_glb_loaded(style: BodyStyle) -> Dictionary:
 			pivots.append(pivot)
 			meshes.append(wnode)
 			spinners.append(spinner)
+	_fix_unround_wheels(pivots, meshes, spinners)
 
 	# Glowing underglow plate under sculpted car
 	var ug := _add_box(bp, Vector3(0.0, 0.14, 0.0), Vector3(1.32, 0.05, 2.25), _mat_neon)

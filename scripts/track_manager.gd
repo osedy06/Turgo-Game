@@ -47,6 +47,7 @@ func _ensure_pieces_root() -> void:
 func clear_all() -> void:
 	tower_scenery = false
 	ClimbRouteBuilder.lift_zones = []
+	ClimbRouteBuilder.slide_active = false
 	_ensure_pieces_root()
 	clear_ghost()
 	for child in _pieces_root.get_children():
@@ -586,6 +587,7 @@ func build_extreme_climb(theme_id: String, seed_val: int = 0) -> int:
 			ice_root.add_child(col)
 		_pieces_root.add_child(ice_root)
 	climb_top_y = rs[rs.size() - 1].y
+	ClimbRouteBuilder.slide_active = true
 	for tb in route.get("tubes", []):
 		_pieces_root.add_child(ClimbRouteBuilder.build_tube(route["samples"], int(tb[0]), int(tb[1])))
 	var cp_total := 0
