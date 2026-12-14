@@ -150,6 +150,9 @@ var _loop_shift: float = 8.8
 var _loop_lat: float = 0.0
 var _loop_speed: float = 0.0
 var _loop_cooldown: float = 0.0
+var _loop_hard := false
+var _loop_half_w := 3.7
+var _loop_drift_dir := 1.0
 var _portal_cooldown: float = 0.0
 var _bounce_wall_cooldown: float = 0.0
 var _hop_cooldown: float = 0.0
@@ -554,20 +557,32 @@ func _physics_process(delta: float) -> void:
 						loop_steer = Input.get_axis("p2_steer_right", "p2_steer_left")
 					ControlType.BOT:
 						loop_throttle = 1.0
-						loop_steer = clampf(_loop_lat * 0.5, -0.6, 0.6)
+						loop_steer = clampf(_loop_lat * (1.4 if _loop_hard else 0.5) + (_loop_drift_dir * 0.55 if _loop_hard else 0.0), -1.0, 1.0)
 
 			# Player controls lateral line on open-edge loop & throttle against gravity!
-			_loop_lat -= loop_steer * 5.2 * delta
-			var grav_tang := -sin(_loop_angle) * 14.5
-			var drive_acc := loop_throttle * acceleration * 0.96
+			var grav_k := 14.5
+			var drive_k := 0.96
+			var edge := 3.75
+			var stall_v := 6.8
+			if _loop_hard:
+				# Bucle del parkour (Edu: "que uno mismo lo pase"): más gravedad, menos empuje,
+				# el carro se va de lado y hay que corregir con el volante; sin acelerar no sube
+				grav_k = 21.0
+				drive_k = 0.62
+				edge = maxf(1.2, _loop_half_w - 0.45)
+				stall_v = 9.5
+				_loop_lat += _loop_drift_dir * (1.6 + 1.4 * absf(sin(_loop_angle))) * delta
+			_loop_lat -= loop_steer * (4.0 if _loop_hard else 5.2) * delta
+			var grav_tang := -sin(_loop_angle) * grav_k
+			var drive_acc := loop_throttle * acceleration * drive_k
 			if absf(loop_throttle) < 0.05:
-				drive_acc = -4.5 * signf(_loop_speed)
+				drive_acc = (-9.0 if _loop_hard else -4.5) * signf(_loop_speed)
 			_loop_speed = clampf(_loop_speed + (drive_acc + grav_tang) * delta, -8.0, boost_max_speed * 1.08)
 			_loop_angle += (_loop_speed / maxf(2.0, _loop_radius)) * delta
 
 			# Fall off if steering past the open edge OR stalling upside-down without enough speed!
-			var fell_edge := absf(_loop_lat) > 3.75
-			var stalled_top := (_loop_angle > 1.15 and _loop_angle < 4.95 and _loop_speed < 6.8)
+			var fell_edge := absf(_loop_lat) > edge
+			var stalled_top := (_loop_angle > 1.15 and _loop_angle < 4.95 and _loop_speed < stall_v)
 			var rolled_back := (_loop_angle < 0.0)
 			if fell_edge or stalled_top or rolled_back:
 				var cur_f := TrackPiece.eval_loop_360_frame(clampf(_loop_angle, 0.0, TAU), _loop_radius, _loop_z0, _loop_shift)
@@ -1279,8 +1294,11 @@ func _on_trigger_area_entered(area: Area3D) -> void:
 					car_fwd.y = 0.0
 					if piece_fwd.normalized().dot(car_fwd.normalized()) > 0.20:
 						var entry_spd := Vector2(velocity.x, velocity.z).length()
-						if entry_spd < 8.5:
+						_loop_hard = lp.has_meta("loop_hard")
+						if entry_spd < (15.0 if _loop_hard else 8.5):
 							return
+						_loop_half_w = float(lp.get_meta("loop_half_w", 3.7))
+						_loop_drift_dir = 1.0 if randf() < 0.5 else -1.0
 						var local_p := lp.global_transform.inverse() * global_position
 						_loop_piece = lp
 						_loop_radius = float(area.get_meta("loop_radius"))

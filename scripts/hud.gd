@@ -376,11 +376,16 @@ func update_driving_stats(lap_text: String, info_text: String, best_lap_text: St
 	_progress_bar.value = progress * 100.0
 
 
-func update_parkour_stats(cp_cur: int, cp_total: int, falls: int, elapsed: float, progress: float) -> void:
+func update_parkour_stats(cp_cur: int, cp_total: int, falls: int, elapsed: float, progress: float, cur_m: float = -1.0, top_m: float = 0.0, best_m: float = 0.0) -> void:
 	_round_label.text = "🎢 PARKOUR EXTREMO"
 	_pieces_label.text = "CP: %d / %d" % [cp_cur, cp_total]
 	_score_label.text = "💥 %d · [R]" % falls
-	_timer_label.text = "⏱ %.1fs" % elapsed
+	if cur_m >= 0.0:
+		# Barra de avance en metros subidos (Edu): en vez del tiempo
+		_timer_label.text = "⛰ %d / %d m" % [int(cur_m), int(top_m)]
+		_timer_label.tooltip_text = "Récord de esta partida: %d m" % int(best_m)
+	else:
+		_timer_label.text = "⏱ %.1fs" % elapsed
 	_timer_label.add_theme_color_override("font_color", Color("#f472b6"))
 	_progress_bar.value = progress * 100.0
 

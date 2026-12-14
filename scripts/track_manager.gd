@@ -20,6 +20,7 @@ var all_waypoint_lane_scales: PackedFloat32Array = PackedFloat32Array()
 # Bordes de escalones donde hay que usar el mini-salto (los bots también saltan ahí)
 var all_hop_points: Array[Vector3] = []
 var extra_clear_points: Array[Vector3] = [] # rutas alternas del parkour (el paisaje no debe taparlas)
+var climb_top_y := 0.0 # altura de la cima del parkour (barra de metros)
 var tower_scenery := false # parkour en torre: el paisaje va alrededor, no entre pisos
 
 var _pieces_root: Node3D
@@ -562,6 +563,29 @@ func build_extreme_climb(theme_id: String, seed_val: int = 0) -> int:
 		loop.placement_transform = loop.transform
 		_pieces_root.add_child(loop)
 		loop.add_loop_360(ClimbRouteBuilder.LOOP_R, ClimbRouteBuilder.LOOP_W, ClimbRouteBuilder.LOOP_SHIFT, 36)
+		# Parte 39 (Edu): bucle "a mano" (más gravedad, se va de lado, angosto)
+		loop.set_meta("loop_hard", true)
+		loop.set_meta("loop_half_w", ClimbRouteBuilder.LOOP_W * 0.5)
+	# Tramos congelados (espirales con hielo): zona que resbala
+	var rs: PackedVector3Array = route["samples"]
+	var rw: PackedFloat32Array = route["widths"]
+	for rg in route.get("ice", []):
+		var ice_root := Area3D.new()
+		ice_root.name = "IceZone"
+		ice_root.collision_layer = 8
+		ice_root.collision_mask = 2
+		ice_root.set_meta("trigger_type", "ice")
+		for q in range(int(rg[0]), int(rg[1])):
+			var fa := RaceTrackBuilder.frame_at(rs, q)
+			var mid := (rs[q] + rs[q + 1]) * 0.5
+			var col := CollisionShape3D.new()
+			var box := BoxShape3D.new()
+			box.size = Vector3(rw[mini(q, rw.size() - 1)] + 0.6, 2.2, rs[q].distance_to(rs[q + 1]) + 0.4)
+			col.shape = box
+			col.transform = Transform3D(fa.basis, mid + fa.basis.y * 0.9)
+			ice_root.add_child(col)
+		_pieces_root.add_child(ice_root)
+	climb_top_y = rs[rs.size() - 1].y
 	for tb in route.get("tubes", []):
 		_pieces_root.add_child(ClimbRouteBuilder.build_tube(route["samples"], int(tb[0]), int(tb[1])))
 	var cp_total := 0

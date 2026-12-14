@@ -125,6 +125,7 @@ var _last_record_line: String = ""
 var cup_active: bool = false
 var cup_act: int = 1
 var parkour_total_checkpoints: int = 0
+var _parkour_best_m := 0.0
 var parking_count: int = 5 # cuántos puestos debe completar cada jugador (5 o 10)
 var parking_finish_order: Array[CarController] = []
 var parkour_route: String = "climb" # "climb" = Ascenso mortal · "marathon" = Maratón de 30 CP
@@ -1080,7 +1081,16 @@ func _process(delta: float) -> void:
 			weather.update_weather(delta, local_car.global_position, racers, track_manager, active_mode != GameMode.BUILD_RACE and active_mode != GameMode.GTA_PARKOUR and not driving_mode)
 		var progress := local_car.track_progress
 		if active_mode == GameMode.GTA_PARKOUR:
-			hud.update_parkour_stats(maxi(0, local_car.last_checkpoint_idx), parkour_total_checkpoints, local_car.parkour_falls, race_elapsed, progress)
+			# Barra de metros subidos (Edu): altura actual del carro contra la cima
+			var top_y := maxf(1.0, track_manager.climb_top_y)
+			if track_manager.climb_top_y <= 1.0:
+				top_y = 0.0
+			if top_y > 0.0:
+				var cur_m := clampf(local_car.global_position.y, 0.0, top_y)
+				_parkour_best_m = maxf(_parkour_best_m, cur_m)
+				hud.update_parkour_stats(maxi(0, local_car.last_checkpoint_idx), parkour_total_checkpoints, local_car.parkour_falls, race_elapsed, cur_m / top_y, cur_m, top_y, _parkour_best_m)
+			else:
+				hud.update_parkour_stats(maxi(0, local_car.last_checkpoint_idx), parkour_total_checkpoints, local_car.parkour_falls, race_elapsed, progress)
 		elif driving_mode:
 			var lap_txt := "VUELTA %d / %d" % [mini(local_car.lap + 1, local_car.laps_total), local_car.laps_total] if local_car.lap_race else weather.get_season_badge_text()
 			var info_txt := "CAJA %s" % ("MANUAL" if local_car.manual_gearbox else "AUTO")
@@ -1580,9 +1590,11 @@ func _start_gta_parkour_mode(cfg: Dictionary = {}) -> void:
 	_apply_season_theme(sea)
 	parkour_route = str(cfg.get("route", parkour_route))
 	if parkour_route == "climb":
+		_parkour_best_m = 0.0
 		parkour_total_checkpoints = track_manager.build_extreme_climb(active_season)
 		hud.show_toast("🧗 ASCENSO MORTAL · %s · %d CP · Sin barandas: ¡no mires abajo!" % [weather.get_season_badge_text(), parkour_total_checkpoints], Color("#f472b6"))
 	else:
+		track_manager.climb_top_y = 0.0
 		parkour_total_checkpoints = track_manager.build_gta_parkour_circuit(active_season)
 		hud.show_toast("🎢 PARKOUR · %s · %d CP · [Shift/F] Salto · [R] Respawn" % [weather.get_season_badge_text(), parkour_total_checkpoints], Color("#f472b6"))
 	_start_race_countdown()
@@ -2135,7 +2147,8 @@ func _run_countdown_sequence(target_state: GameState, go_text: String) -> void:
 		_last_record_line = ""
 		_lap_start_time = 0.0
 		_best_lap_time = -1.0
-		if weather and driving_mode:
+		if weather and (driving_mode or active_mode == GameMode.GTA_PARKOUR):
+			# Parkour (Edu): sin el ciclo de noche neón; tampoco viento ni tormentas
 			# En Carreras no hay viento, tormentas ni pista que se derrumba: pura conducción.
 			weather.stop_and_reset()
 		elif weather:
