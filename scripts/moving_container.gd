@@ -24,8 +24,10 @@ static func create(info: Dictionary) -> MovingContainer:
 	mc.amp = info["amp"]
 	mc.period = info["period"]
 	mc.phase = info["phase"]
-	# Largo del contenedor a lo largo de la ruta, ancho 2,5 m, alto 2,6 m
-	var size := Vector3(2.5, 2.6, 7.0)
+	if str(info.get("kind", "")) == "pendulo":
+		return null
+	# Contenedor acostado de través (horizontal, 7 m a lo ancho de la ruta), 2,5 m de fondo
+	var size := Vector3(7.0, 2.6, 2.5)
 	var basis := Basis.looking_at(fwd, Vector3.UP)
 	mc.transform = Transform3D(basis, mc.origin)
 	var col := CollisionShape3D.new()
@@ -41,8 +43,8 @@ static func create(info: Dictionary) -> MovingContainer:
 		var mi := MeshInstance3D.new()
 		mi.mesh = mesh
 		mi.material_override = ClimbRouteBuilder.edu_material()
-		# El modelo tiene el largo en x: se gira para que quede a lo largo de la ruta
-		mi.transform = Transform3D(Basis(Vector3.UP, PI * 0.5) * Basis.from_scale(Vector3(size.z / csz.x, size.y / csz.y, size.x / csz.z)), Vector3.ZERO)
+		# El modelo tiene el largo en x: queda atravesado en la ruta
+		mi.transform = Transform3D(Basis.from_scale(Vector3(size.x / csz.x, size.y / csz.y, size.z / csz.z)), Vector3.ZERO)
 		mc.add_child(mi)
 	var lbl := Label3D.new()
 	lbl.text = "⚠"

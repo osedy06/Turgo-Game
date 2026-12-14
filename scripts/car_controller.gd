@@ -1162,8 +1162,8 @@ func _ai_corner_speed_limit() -> float:
 		if ang < 0.02:
 			continue
 		var r := ((d1.length() + d2.length()) * 0.5) / ang
-		var v_c := sqrt(grip * r)
-		lim = minf(lim, sqrt(v_c * v_c + 2.0 * 16.0 * dist))
+		var v_c := sqrt(grip * r) * 0.85
+		lim = minf(lim, sqrt(v_c * v_c + 2.0 * 10.0 * dist))
 	return lim
 
 

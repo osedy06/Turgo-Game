@@ -549,7 +549,21 @@ func build_extreme_climb(theme_id: String, seed_val: int = 0) -> int:
 		mv_root.name = "MovingContainers"
 		_pieces_root.add_child(mv_root)
 		for info in route["movers"]:
-			mv_root.add_child(MovingContainer.create(info))
+			if str(info.get("kind", "")) == "pendulo":
+				mv_root.add_child(WreckingBall.create(info))
+			else:
+				mv_root.add_child(MovingContainer.create(info))
+	# Bucles verticales (pieza 19 del kit) y tubos cerrados (pieza 16)
+	for lp in route.get("loops", []):
+		var loop := TrackPiece.new()
+		loop.piece_id = "climb_loop"
+		var lf: Vector3 = lp["fwd"]
+		loop.transform = Transform3D(Basis.looking_at(lf, Vector3.UP), lp["pos"])
+		loop.placement_transform = loop.transform
+		_pieces_root.add_child(loop)
+		loop.add_loop_360(ClimbRouteBuilder.LOOP_R, ClimbRouteBuilder.LOOP_W, ClimbRouteBuilder.LOOP_SHIFT, 36)
+	for tb in route.get("tubes", []):
+		_pieces_root.add_child(ClimbRouteBuilder.build_tube(route["samples"], int(tb[0]), int(tb[1])))
 	var cp_total := 0
 	for seg in ClimbRouteBuilder.build_pieces(route, theme_id):
 		_pieces_root.add_child(seg)
