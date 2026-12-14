@@ -151,6 +151,12 @@ var _loop_lat: float = 0.0
 var _loop_speed: float = 0.0
 var _loop_cooldown: float = 0.0
 var _loop_hard := false
+# Volcar en el borde (Edu: "que se caiga de lado"): si el centro del carro queda sin piso
+# (o las dos llantas de un lado), el carro se ladea hacia el vacío y se cae.
+var _tip_dir := Vector3.ZERO
+var _tip_timer := 0.0
+var _tip_local := Vector3.ZERO
+const TIP_PTS: Array[Vector3] = [Vector3(0.0, 0.0, 0.0), Vector3(-0.62, 0.0, -0.95), Vector3(0.62, 0.0, -0.95), Vector3(-0.62, 0.0, 0.95), Vector3(0.62, 0.0, 0.95)]
 var _loop_half_w := 3.7
 var _loop_drift_dir := 1.0
 var _portal_cooldown: float = 0.0
@@ -352,6 +358,10 @@ func _reset_motion_state(t: Transform3D) -> void:
 	_drift_blend = 0.0
 	global_transform = t
 	velocity = Vector3.ZERO
+	_tip_timer = 0.0
+	_tip_dir = Vector3.ZERO
+	if is_instance_valid(_visual_root):
+		_visual_root.rotation = Vector3.ZERO
 	last_grounded_y = t.origin.y
 	boost_timer = 0.0
 	drift_charge = 0.0
@@ -848,6 +858,7 @@ func _physics_process(delta: float) -> void:
 		if not lz.is_empty():
 			_apply_lift(lz, delta)
 
+	_apply_edge_tip(delta, on_floor)
 	move_and_slide()
 	_detect_floor_surface()
 	_handle_car_collisions()
@@ -885,6 +896,53 @@ func _apply_lift(lz: Dictionary, delta: float) -> void:
 		velocity.x = -sin(rotation.y) * push
 		velocity.z = -cos(rotation.y) * push
 	last_grounded_y = maxf(last_grounded_y, global_position.y - 2.0)
+
+
+func _apply_edge_tip(delta: float, on_floor: bool) -> void:
+	_tip_timer = maxf(0.0, _tip_timer - delta)
+	if on_floor and not _loop_active and not has_fallen:
+		var space := get_world_3d().direct_space_state
+		var hit: Array[bool] = []
+		for lp in TIP_PTS:
+			var from := global_transform * (lp + Vector3(0.0, 0.6, 0.0))
+			var q := PhysicsRayQueryParameters3D.create(from, from + Vector3(0.0, -1.35, 0.0), 1)
+			q.exclude = [get_rid()]
+			hit.append(not space.intersect_ray(q).is_empty())
+		var left_out := not hit[1] and not hit[3]
+		var right_out := not hit[2] and not hit[4]
+		var front_out := not hit[1] and not hit[2]
+		var back_out := not hit[3] and not hit[4]
+		if not hit[0] or left_out or right_out or ((front_out or back_out) and absf(velocity.dot(-global_transform.basis.z)) < 6.0):
+			var d := Vector3.ZERO
+			for k in range(1, 5):
+				if not hit[k]:
+					d += global_transform.basis * TIP_PTS[k]
+			d.y = 0.0
+			if d.length() > 0.01:
+				_tip_dir = d.normalized()
+				_tip_local = global_transform.basis.inverse() * _tip_dir
+				_tip_timer = 0.6
+				# Sin piso bajo el centro se va de una; con solo un lado afuera, se ladea y resbala
+				# (velocidad mínima hacia el vacío: el freno/arrastre no puede dejarlo colgado)
+				var min_v := 3.0 if not hit[0] else 1.6
+				var along := velocity.dot(_tip_dir)
+				if along < min_v:
+					velocity += _tip_dir * (min_v - along)
+				velocity.y = minf(velocity.y, -1.5)
+				floor_snap_length = 0.0
+	# Inclinación visual hacia el vacío (rueda sobre el borde y sigue girando al caer)
+	if not is_instance_valid(_visual_root):
+		return
+	var target := Vector3.ZERO
+	if _tip_timer > 0.0 or (not on_floor and _tip_dir != Vector3.ZERO and velocity.y < -1.0):
+		var dl := _tip_local
+		var amt := 0.55 if on_floor else 1.3
+		target = Vector3(dl.z * amt * 0.6, 0.0, -dl.x * amt * 1.15)
+	elif on_floor:
+		_tip_dir = Vector3.ZERO
+	var k := clampf(delta * (6.0 if target != Vector3.ZERO else 10.0), 0.0, 1.0)
+	_visual_root.rotation.x = lerpf(_visual_root.rotation.x, target.x, k)
+	_visual_root.rotation.z = lerpf(_visual_root.rotation.z, target.z, k)
 
 
 func _detect_floor_surface() -> void:

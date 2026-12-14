@@ -1485,15 +1485,15 @@ static func _tw_run(w: Dictionary, rng: RandomNumberGenerator, t: String, m: int
 			var cw2 := 3.3 - 0.05 * float(d)
 			_tw_seg_run(w, 4, Kind.RAMP, lw, 0.08)
 			var zz := 1.0 if rng.randf() < 0.5 else -1.0
-			w["heading"] = float(w["heading"]) + 45.0 * zz
+			w["heading"] = float(w["heading"]) + 30.0 * zz
 			for q in range(5 + mini(2, d / 2)):
 				_tw_seg_run(w, 5, Kind.CONT, cw2, 0.08)
 				zz = -zz
 				# Hueco en la punta: el siguiente contenedor sale de lado (90°), hay que girar y brincar
-				w["heading"] = float(w["heading"]) + 45.0 * zz
+				w["heading"] = float(w["heading"]) + 30.0 * zz
 				_tw_push(w, Kind.PGAP, 0.0, -0.35)
-				w["heading"] = float(w["heading"]) + 45.0 * zz
-			w["heading"] = float(w["heading"]) - 45.0 * zz
+				w["heading"] = float(w["heading"]) + 30.0 * zz
+			w["heading"] = float(w["heading"]) - 30.0 * zz
 			_tw_seg_run(w, 4, Kind.CONT, cw2, 0.06)
 			_tw_seg_run(w, 3, Kind.RAMP, lw, 0.06)
 		"pendulos":
