@@ -1744,21 +1744,22 @@ const DECOR_BASE_Y := -30.0
 const CONTAINER_COLORS: Array[Color] = [Color("#dc2626"), Color("#2563eb"), Color("#16a34a"), Color("#f97316"), Color("#0d9488"), Color("#ca8a04"), Color("#7c3aed"), Color("#e5e7eb")]
 
 
-# ---- Piezas 3D de Edu (assets/parkour/edu, sacadas de su parkour.glb) ----
-const EDU_DIR := "res://assets/parkour/edu/"
-const EDU_ATLAS := "res://assets/parkour/edu/atlas.jpg"
-# Tamaño real (x ancho, y alto, z fondo) de cada pieza en el .glb, para escalar a metros
+# ---- Piezas 3D propias del parkour (assets/parkour/propio, hechas con
+#      assets/blender/build_parkour_propio.py; en metros, origen abajo, largo en x) ----
+const EDU_DIR := "res://assets/parkour/propio/"
+# Tamaño real (x ancho, y alto, z fondo) de cada pieza en metros
 const EDU_SIZES := {
-	"plataforma": Vector3(0.1105, 0.0425, 0.0953), "plataforma_baranda": Vector3(0.1228, 0.0726, 0.0992),
-	"viga_reticulada": Vector3(0.1557, 0.0347, 0.0603), "viga_i": Vector3(0.1638, 0.0149, 0.0327),
-	"andamio": Vector3(0.0396, 0.1361, 0.0354), "grua": Vector3(0.121, 0.1316, 0.1864),
-	"contenedor_a": Vector3(0.1139, 0.0454, 0.0592), "contenedor_b": Vector3(0.116, 0.0439, 0.0594),
-	"contenedor_c": Vector3(0.117, 0.0443, 0.0601), "pila_contenedores": Vector3(0.0708, 0.1294, 0.0432),
-	"pilar": Vector3(0.0375, 0.1342, 0.0341), "cubo_peligro": Vector3(0.0493, 0.037, 0.049),
-	"loop": Vector3(0.2631, 0.1207, 0.0702), "kicker": Vector3(0.1367, 0.0791, 0.077),
+	"plataforma": Vector3(11.0, 4.23, 9.52), "plataforma_baranda": Vector3(12.3, 7.31, 9.92),
+	"viga_reticulada": Vector3(10.2, 1.68, 1.0), "viga_i": Vector3(4.0, 0.6, 0.36),
+	"andamio": Vector3(1.4, 4.05, 1.26), "grua": Vector3(5.77, 17.83, 18.63),
+	"contenedor_a": Vector3(12.28, 2.6, 2.45), "contenedor_b": Vector3(12.28, 2.6, 2.45),
+	"contenedor_c": Vector3(12.28, 2.6, 2.45),
+	# versiones livianas (núcleos de las torres y relleno lejano: hay miles)
+	"contenedor_a_lp": Vector3(12.28, 2.6, 2.45), "contenedor_b_lp": Vector3(12.28, 2.6, 2.45),
+	"contenedor_c_lp": Vector3(12.28, 2.6, 2.45), "pila_contenedores": Vector3(6.33, 12.95, 3.17),
+	"loop": Vector3(14.43, 12.46, 12.8), "kicker": Vector3(13.81, 7.71, 8.18),
 }
 static var _edu_meshes: Dictionary = {}
-static var _edu_mat: StandardMaterial3D = null
 
 
 static func edu_mesh(piece: String) -> Mesh:
@@ -1777,13 +1778,9 @@ static func edu_mesh(piece: String) -> Mesh:
 	return mesh
 
 
+# Las piezas propias traen sus propios materiales (sin textura de atlas)
 static func edu_material() -> StandardMaterial3D:
-	if _edu_mat == null:
-		_edu_mat = StandardMaterial3D.new()
-		_edu_mat.albedo_texture = load(EDU_ATLAS)
-		_edu_mat.roughness = 0.78
-		_edu_mat.metallic = 0.15
-	return _edu_mat
+	return null
 
 
 # Escala para que la pieza mida `length` metros a lo largo (eje x del modelo)
@@ -1989,7 +1986,7 @@ static func build_tower_decor(route: Dictionary, rng: RandomNumberGenerator) -> 
 			var bas := Basis(Vector3.UP, yaw) * Basis(Vector3.BACK, tilt)
 			_put(by_piece, "viga_reticulada", Transform3D(bas.scaled(Vector3(sc, minf(sc, 60.0), minf(sc, 55.0))), mid + Vector3(0.0, -thick - h * 0.95, 0.0)))
 		else:
-			var cn: String = ["contenedor_a", "contenedor_b", "contenedor_c"][(i / 4) % 3]
+			var cn: String = ["contenedor_a_lp", "contenedor_b_lp", "contenedor_c_lp"][(i / 4) % 3]
 			var sc2 := edu_scale(cn, 7.8)
 			var ch: float = (EDU_SIZES[cn] as Vector3).y * sc2
 			_put(by_piece, cn, Transform3D(Basis(Vector3.UP, yaw).scaled(Vector3(sc2, sc2, sc2 * 0.85)), mid + Vector3(0.0, -thick - ch, 0.0)))
@@ -2004,7 +2001,7 @@ static func build_tower_decor(route: Dictionary, rng: RandomNumberGenerator) -> 
 		var pos := ctr + Vector3(cos(turn), 0.0, sin(turn)) * (ring + rng.randf_range(0.0, 14.0))
 		pos.y = y
 		var piece: String = ["grua", "pila_contenedores", "contenedor_a", "grua", "contenedor_b", "pila_contenedores"][rng.randi_range(0, 5)]
-		var length := 26.0 if piece == "grua" else (8.0 if piece == "pila_contenedores" else 12.0)
+		var length := 9.5 if piece == "grua" else (8.0 if piece == "pila_contenedores" else 12.0)
 		var sc3 := edu_scale(piece, length)
 		var face := atan2(ctr.x - pos.x, ctr.z - pos.z)
 		_put(by_piece, piece, Transform3D(Basis(Vector3.UP, face).scaled(Vector3(sc3, sc3, sc3)), pos))
@@ -2015,7 +2012,7 @@ static func build_tower_decor(route: Dictionary, rng: RandomNumberGenerator) -> 
 
 	# 4. Núcleo de cada torre del campo de obra: columna de contenedores apilados desde el
 	#    agua hasta arriba (girando un cuarto por piso) y una grúa en la punta
-	var cn_list := ["contenedor_a", "contenedor_b", "contenedor_c"]
+	var cn_list := ["contenedor_a_lp", "contenedor_b_lp", "contenedor_c_lp"]
 	var c_sc := edu_scale("contenedor_a", 13.0)
 	var c_h: float = (EDU_SIZES["contenedor_a"] as Vector3).y * c_sc
 	for hb in route.get("hubs", []):
@@ -2039,7 +2036,7 @@ static func build_tower_decor(route: Dictionary, rng: RandomNumberGenerator) -> 
 			yy += c_h
 			lvl += 1
 		if last_ok > -INF:
-			var g_sc := edu_scale("grua", 30.0)
+			var g_sc := edu_scale("grua", 10.5)
 			var gy := last_ok + c_h
 			var g_free := true
 			for q in pts:
@@ -2049,7 +2046,7 @@ static func build_tower_decor(route: Dictionary, rng: RandomNumberGenerator) -> 
 			if g_free:
 				_put(by_piece, "grua", Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(g_sc, g_sc, g_sc)), hc + Vector3(0.0, gy, 0.0)))
 
-	# 5. Loops y rampas de Edu flotando entre las torres (como en su imagen)
+	# 5. Loops y rampas flotando entre las torres (como en su imagen)
 	var deco_n := int(route.get("hubs", []).size()) * 2
 	for _k in range(deco_n):
 		var pos := Vector3(rng.randf_range(bmin.x - 30.0, bmax.x + 30.0), rng.randf_range(bmin.y, bmax.y), rng.randf_range(bmin.z - 30.0, bmax.z + 30.0))
