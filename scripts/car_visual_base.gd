@@ -417,13 +417,17 @@ func set_body_tilt(pitch: float, yaw: float, roll: float, delta: float) -> void:
 	if is_instance_valid(_glb_body_pivot):
 		# Carros de Edu: la inclinación de la rampa y el derrape giran el carro COMPLETO
 		# (carrocería + llantas). Antes solo giraba la carrocería y parecía que las llantas
-		# se desprendían. La carrocería solo se mece un poco sobre la suspensión.
+		# se desprendían.
 		if is_instance_valid(_glb_root):
 			_glb_root.rotation.x = lerpf(_glb_root.rotation.x, pitch, t_x)
 			_glb_root.rotation.y = lerpf(_glb_root.rotation.y, yaw, t_y)
 		_glb_body_pivot.rotation.x = 0.0
 		_glb_body_pivot.rotation.y = 0.0
-		_glb_body_pivot.rotation.z = lerpf(_glb_body_pivot.rotation.z, clampf(roll * 0.3, -0.06, 0.06), t_x)
+		# Sin balanceo propio de la carrocería: Edu veía que las llantas "rebotaban" respecto al
+		# carro. El balanceo lateral también se aplica al carro completo, muy suave.
+		_glb_body_pivot.rotation.z = 0.0
+		if is_instance_valid(_glb_root):
+			_glb_root.rotation.z = lerpf(_glb_root.rotation.z, clampf(roll * 0.25, -0.05, 0.05), t_x)
 
 
 func reset_tilt() -> void:
