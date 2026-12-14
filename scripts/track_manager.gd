@@ -543,6 +543,13 @@ func build_extreme_climb(theme_id: String, seed_val: int = 0) -> int:
 		var lifts := ClimbRouteBuilder.build_lift_decor()
 		lifts.name = "LiftDecor"
 		_pieces_root.add_child(lifts)
+	# Contenedores que se mueven de lado a lado sobre la ruta
+	if not (route.get("movers", []) as Array).is_empty():
+		var mv_root := Node3D.new()
+		mv_root.name = "MovingContainers"
+		_pieces_root.add_child(mv_root)
+		for info in route["movers"]:
+			mv_root.add_child(MovingContainer.create(info))
 	var cp_total := 0
 	for seg in ClimbRouteBuilder.build_pieces(route, theme_id):
 		_pieces_root.add_child(seg)
