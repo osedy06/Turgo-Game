@@ -159,7 +159,7 @@ var _tip_local := Vector3.ZERO
 # Parte 44 (Edu: "medio pone la llanta afuera y ya se cae"): los puntos de prueba van por
 # DENTRO de las llantas (no en su centro). Edu: 60 cm era mucho -> vuelca con ~30 cm del carro
 # afuera (la llanta completa fuera del borde).
-const TIP_PTS: Array[Vector3] = [Vector3(0.0, 0.0, 0.0), Vector3(-0.42, 0.0, -0.75), Vector3(0.42, 0.0, -0.75), Vector3(-0.42, 0.0, 0.75), Vector3(0.42, 0.0, 0.75)]
+const TIP_PTS: Array[Vector3] = [Vector3(0.0, 0.0, 0.0), Vector3(-0.58, 0.0, -0.75), Vector3(0.58, 0.0, -0.75), Vector3(-0.58, 0.0, 0.75), Vector3(0.58, 0.0, 0.75)]
 var _loop_half_w := 3.7
 var _loop_drift_dir := 1.0
 var _loop_lat_v := 0.0
