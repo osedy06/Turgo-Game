@@ -616,6 +616,8 @@ func _physics_process(delta: float) -> void:
 				# Parte 46b (Edu: "sigue pasándose solo"): el empuje de lado es más fuerte y cambia
 				# de sentido a mitad del bucle; sin volante el carro se sale siempre
 				var push := _loop_drift_dir * (3.4 * absf(sin(_loop_angle)) + 2.2 * sin(_loop_angle * 2.0 + 0.6))
+				# Lento (sin impulso) no se va de lado: solo se devuelve por la rampa
+				push *= clampf((absf(_loop_speed) - 4.0) / 8.0, 0.0, 1.0)
 				_loop_lat += (_loop_lat_v + push) * delta
 			else:
 				_loop_lat -= loop_steer * 5.2 * delta
@@ -623,6 +625,8 @@ func _physics_process(delta: float) -> void:
 			var drive_acc := loop_throttle * acceleration * drive_k
 			if absf(loop_throttle) < 0.05:
 				drive_acc = (-16.0 if _loop_hard else -4.5) * signf(_loop_speed)
+				if _loop_speed < 0.5:
+					drive_acc = 0.0 # bajando de espaldas: la gravedad lo devuelve sin frenarlo
 			_loop_speed = clampf(_loop_speed + (drive_acc + grav_tang) * delta, -8.0, boost_max_speed * 1.08)
 			_loop_angle += (_loop_speed / maxf(2.0, _loop_radius)) * delta
 
@@ -630,7 +634,7 @@ func _physics_process(delta: float) -> void:
 			var fell_edge := absf(_loop_lat) > edge
 			var stalled_top := (_loop_angle > 1.15 and _loop_angle < 4.95 and _loop_speed < stall_v)
 			# Parado en la pared del bucle (sin acelerar): se cae, no se queda pegado
-			if _loop_hard and _loop_angle > 0.3 and _loop_angle < TAU - 0.3 and absf(_loop_speed) < 2.0:
+			if _loop_hard and _loop_angle > 1.15 and _loop_angle < TAU - 0.3 and absf(_loop_speed) < 2.0:
 				stalled_top = true
 			var rolled_back := (_loop_angle < 0.0)
 			if fell_edge or stalled_top or rolled_back:
@@ -1501,7 +1505,10 @@ func _on_trigger_area_entered(area: Area3D) -> void:
 					if piece_fwd.normalized().dot(car_fwd.normalized()) > 0.20:
 						var entry_spd := Vector2(velocity.x, velocity.z).length()
 						_loop_hard = lp.has_meta("loop_hard")
-						if entry_spd < (15.0 if _loop_hard else 8.5):
+						# Parte 48 (Edu: "si voy muy lento lo traspasa y se cae"): el bucle agarra
+						# al carro a cualquier velocidad; si no lleva impulso sube un poco y la
+						# gravedad lo devuelve (o se cae si ya iba de lado/arriba)
+						if entry_spd < 2.5:
 							return
 						_loop_half_w = float(lp.get_meta("loop_half_w", 3.7))
 						_loop_drift_dir = 1.0 if randf() < 0.5 else -1.0

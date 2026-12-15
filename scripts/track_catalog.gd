@@ -564,7 +564,7 @@ static func _build_start(p: TrackPiece) -> void:
 			p.add_box(Vector3(x, 0.02, z), Vector3(tile_w, 0.04, 0.7), mat, Vector3.ZERO, false)
 
 	# Biome-specific Monumental Start Arch for ALL worlds (Desert, Mountain, Ice, Lava, Water, Space!)
-	VisualProps.add_canyon_start_arch(p, Vector3(0.0, 0.0, -10.5), width, "START / SALIDA", p, TrackPiece.current_theme_id)
+	# Parte 48 (Edu): sin arco encima de la carretera al inicio (solo la línea a cuadros)
 
 	VisualProps.spawn_glb(p, "grandstand", Vector3(-8.4, -0.4, -6.5), Vector3(0.0, 90.0, 0.0), Vector3(0.95, 0.95, 0.95), p)
 	VisualProps.spawn_glb(p, "grandstand", Vector3(8.4, -0.4, -6.5), Vector3(0.0, -90.0, 0.0), Vector3(0.95, 0.95, 0.95), p)
@@ -596,7 +596,6 @@ static func _build_finish(p: TrackPiece) -> void:
 			p.add_box(Vector3(x, 0.02, z), Vector3(tile_w, 0.04, 0.8), mat, Vector3.ZERO, false)
 
 	# Biome-specific Monumental Finish Arch for ALL worlds!
-	VisualProps.add_canyon_start_arch(p, Vector3(0.0, 0.0, -4.4), width, "START / META", p, TrackPiece.current_theme_id)
 	VisualProps.spawn_glb(p, "grandstand", Vector3(-8.5, -0.4, -6.5), Vector3(0.0, 90.0, 0.0), Vector3(0.9, 0.9, 0.9), p)
 	VisualProps.spawn_glb(p, "grandstand", Vector3(8.5, -0.4, -6.5), Vector3(0.0, -90.0, 0.0), Vector3(0.9, 0.9, 0.9), p)
 	VisualProps.spawn_glb(p, "tire_stack", Vector3(-width * 0.5 - 0.5, 0.0, -9.8), Vector3(0.0, 90.0, 0.0), Vector3(0.85, 0.85, 0.85), p)

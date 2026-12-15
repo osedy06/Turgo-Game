@@ -47,8 +47,11 @@ func setup(world_env: WorldEnvironment, sun_light: DirectionalLight3D, parent_3d
 	if _world_env and _world_env.environment and _world_env.environment.sky:
 		_sky_mat = _world_env.environment.sky.sky_material as ProceduralSkyMaterial
 		if _sky_mat:
-			_sky_mat.sun_angle_max = 16.5
-			_sky_mat.sun_curve = 0.085
+			# Disco del sol pequeño: antes el halo de 16° deslumbraba y no se veía la pista
+			_sky_mat.sun_angle_max = 5.0
+			_sky_mat.sun_curve = 0.2
+		_world_env.environment.glow_bloom = 0.02
+		_world_env.environment.glow_hdr_threshold = 1.5
 
 	_fx_anchor = Node3D.new()
 	_fx_anchor.name = "WeatherFXAnchor"
@@ -356,7 +359,7 @@ func _apply_lighting_preset(w: WeatherState, instant: bool) -> void:
 			target_top = Color(0.14, 0.03, 0.05)
 			target_hor = Color(0.86, 0.24, 0.08)
 			target_fog = Color(0.42, 0.12, 0.08)
-			target_glow = 0.92
+			target_glow = 0.6
 		"agua":
 			target_sun_e = 1.04
 			target_sun_c = Color(0.92, 0.99, 1.0)
@@ -382,13 +385,13 @@ func _apply_lighting_preset(w: WeatherState, instant: bool) -> void:
 			target_fog = Color(0.10, 0.08, 0.26)
 			target_glow = 1.05
 		"desierto":
-			target_sun_e = 1.28
+			target_sun_e = 1.0
 			target_sun_c = Color(1.0, 0.78, 0.46)
 			target_amb_e = 0.40
 			target_top = Color(0.28, 0.34, 0.62)
 			target_hor = Color(1.0, 0.56, 0.40)
 			target_fog = Color(0.98, 0.66, 0.48)
-			target_glow = 0.88
+			target_glow = 0.55
 		"espacio":
 			target_sun_e = 0.46
 			target_sun_c = Color(0.82, 0.76, 1.0)
@@ -426,7 +429,7 @@ func _apply_lighting_preset(w: WeatherState, instant: bool) -> void:
 			target_fog = Color(0.55, 0.24, 0.26)
 			target_glow = 0.78
 
-	var target_sun_rot := Vector3(-11.0, 178.0, 0.0) if current_season == "desierto" else (Vector3(-18.0, 165.0, 0.0) if current_season == "lava" else Vector3(-42.0, -35.0, 0.0))
+	var target_sun_rot := Vector3(-30.0, 140.0, 0.0) if current_season == "desierto" else (Vector3(-28.0, 150.0, 0.0) if current_season == "lava" else Vector3(-42.0, -35.0, 0.0))
 
 	if is_instance_valid(_env_tween):
 		_env_tween.kill()
@@ -527,15 +530,15 @@ func _setup_wind_fx() -> void:
 
 
 const WORLD_LOOK := {
-	"cielo":     {"fog": 0.0011, "sat": 1.16, "con": 1.12, "exp": 0.82, "vig": 0.30, "vig_c": Color(0.02, 0.05, 0.14), "scatter": 0.25},
-	"hielo":     {"fog": 0.0018, "sat": 1.14, "con": 1.16, "exp": 0.78, "vig": 0.34, "vig_c": Color(0.0, 0.08, 0.18), "scatter": 0.15},
+	"cielo":     {"fog": 0.0011, "sat": 1.14, "con": 1.12, "exp": 0.76, "vig": 0.30, "vig_c": Color(0.02, 0.05, 0.14), "scatter": 0.25},
+	"hielo":     {"fog": 0.0018, "sat": 1.12, "con": 1.14, "exp": 0.72, "vig": 0.34, "vig_c": Color(0.0, 0.08, 0.18), "scatter": 0.15},
 	"hierba":    {"fog": 0.0014, "sat": 1.18, "con": 1.10, "exp": 0.88, "vig": 0.30, "vig_c": Color(0.02, 0.07, 0.03), "scatter": 0.3},
-	"nieve":     {"fog": 0.0022, "sat": 1.04, "con": 1.14, "exp": 0.78, "vig": 0.32, "vig_c": Color(0.05, 0.08, 0.16), "scatter": 0.1},
+	"nieve":     {"fog": 0.0022, "sat": 1.04, "con": 1.12, "exp": 0.72, "vig": 0.32, "vig_c": Color(0.05, 0.08, 0.16), "scatter": 0.1},
 	"forestal":  {"fog": 0.0019, "sat": 1.16, "con": 1.12, "exp": 0.88, "vig": 0.42, "vig_c": Color(0.0, 0.05, 0.02), "scatter": 0.35},
-	"lava":      {"fog": 0.0026, "sat": 1.22, "con": 1.14, "exp": 0.98, "vig": 0.50, "vig_c": Color(0.18, 0.02, 0.0), "scatter": 0.6},
+	"lava":      {"fog": 0.0026, "sat": 1.15, "con": 1.12, "exp": 0.82, "vig": 0.50, "vig_c": Color(0.18, 0.02, 0.0), "scatter": 0.6},
 	"agua":      {"fog": 0.0016, "sat": 1.15, "con": 1.10, "exp": 0.88, "vig": 0.32, "vig_c": Color(0.0, 0.07, 0.14), "scatter": 0.2},
 	"futurista": {"fog": 0.0022, "sat": 1.25, "con": 1.12, "exp": 1.05, "vig": 0.48, "vig_c": Color(0.06, 0.0, 0.14), "scatter": 0.1},
-	"desierto":  {"fog": 0.0019, "sat": 1.14, "con": 1.12, "exp": 0.84, "vig": 0.38, "vig_c": Color(0.16, 0.06, 0.0), "scatter": 0.7},
+	"desierto":  {"fog": 0.0019, "sat": 1.12, "con": 1.12, "exp": 0.76, "vig": 0.38, "vig_c": Color(0.16, 0.06, 0.0), "scatter": 0.7},
 	"espacio":   {"fog": 0.0012, "sat": 1.20, "con": 1.12, "exp": 1.05, "vig": 0.52, "vig_c": Color(0.02, 0.0, 0.08), "scatter": 0.0},
 }
 

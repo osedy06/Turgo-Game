@@ -896,6 +896,9 @@ static func _build_piece_mesh(p: TrackPiece, samples: PackedVector3Array, kinds:
 		elif widths[i] < 4.8:
 			# Carretera angosta de rejilla de colores: cambia de color por tramos
 			key = GRID_KEYS[(i / 70) % GRID_KEYS.size()]
+		if mono_road and key in GRID_KEYS + ["pad", "plank", "deck"]:
+			# Un solo tono para toda la pista (menos hielo, trampolines y vigas)
+			key = "road"
 		if not decks.has(key):
 			var st := SurfaceTool.new()
 			st.begin(Mesh.PRIMITIVE_TRIANGLES)
@@ -1011,11 +1014,35 @@ const T_CORNER_R := 9.5
 const T_CLEAR_Y := 7.5 # dos pisos que se tapan deben estar al menos así de separados
 
 
+static var tower_height_base := 500.0
+# Decorado del Parkour: 0 = limpio (solo pista, cielo y agua), 1 = estructuras ancladas
+# (andamios, vigas bajo la pista, columnas de contenedores), 2 = también lo que flota
+static var tower_decor_level := 1
+# Pista de un solo tono (propuesta a Edu); false = colores por tramo como antes
+static var mono_road := false
+# Tramos de enlace que pueden repetirse; los obstáculos salen máximo 2 veces por pista
+# y las espirales de hielo (subida y bajada) una sola vez (Edu, Parte 48)
+const TW_FILLER := ["rampa", "salto", "escalon", "viga", "viga_curva", "empinada", "escalera", "espiral", "salto_arriba"]
+const TW_ONCE := ["espiral_torre", "espiral_bajada", "pared_triple", "bucle"]
+
+
+static func _tw_capped(t: String, used: Array) -> bool:
+	if t == "caida" or t == "travesia":
+		return false
+	if t in TW_FILLER:
+		return false
+	if t in TW_ONCE:
+		return used.count(t) >= 1
+	# Máximo 2 por pista; solo cuando ya salieron todos 2 veces se abre una tercera ronda
+	return used.count(t) >= 2 + int(used.size() / 110)
+
+
 static func generate_tower(rng: RandomNumberGenerator, difficulty: int) -> Dictionary:
 	var d := clampi(difficulty, 0, 5)
 	# Torre gigante (pedido de Edu): de 1000 m a ~1400 m según el mundo. Los elevadores de
 	# viento suben los pisos grandes; entre uno y otro, tramos de precisión.
-	var target_h := 1000.0 + 80.0 * float(d)
+	# Parte 48 (Edu): la mitad de alto (~500 m) para que no se repitan tramos ni aburra
+	var target_h := tower_height_base + 10.0 * float(d)
 	var w := {
 		"samples": PackedVector3Array([Vector3(0.0, 0.0, -START_LEN)]),
 		"kinds": PackedInt32Array(),
@@ -1118,9 +1145,18 @@ static func generate_tower(rng: RandomNumberGenerator, difficulty: int) -> Dicti
 		var t: String = types[rng.randi_range(0, types.size() - 1)]
 		# Variedad: no repetir ninguno de los últimos 22 tramos
 		var tries_t := 0
-		while t in (trial["recent"] as Array) and tries_t < 60:
+		var used: Array = trial.get("run_log", [])
+		while ((t in (trial["recent"] as Array) and not t in TW_FILLER) or _tw_capped(t, used) or t == last_type) and tries_t < 80:
 			t = types[rng.randi_range(0, types.size() - 1)]
 			tries_t += 1
+		if _tw_capped(t, used) or t == last_type:
+			# El enlace menos usado hasta ahora (que no se repita siempre el mismo)
+			var best_n := 99999
+			for ft in TW_FILLER:
+				var n := used.count(ft) * 10 + rng.randi_range(0, 9 + stall * 20)
+				if ft != last_type and n < best_n:
+					best_n = n
+					t = ft
 		if hub_corners >= hub_goal and last_type != "travesia":
 			t = "travesia"
 		if t == last_type:
@@ -1133,6 +1169,9 @@ static func generate_tower(rng: RandomNumberGenerator, difficulty: int) -> Dicti
 		trial["bank_now"] = 0.0
 		var rec: Array = trial["recent"]
 		rec.append(t)
+		if not trial.has("run_log"):
+			trial["run_log"] = []
+		(trial["run_log"] as Array).append(t)
 		# Parte 46 (Edu: "que siempre salgan nuevos obstáculos"): ningún tramo se repite hasta
 		# que hayan salido casi todos los demás (memoria de 22 de ~40 tipos)
 		while rec.size() > 22:
@@ -1319,7 +1358,7 @@ static func generate_tower(rng: RandomNumberGenerator, difficulty: int) -> Dicti
 		if c + 3 < n - END_RESERVE:
 			cps.append(c)
 	hubs.append({"min": hub_min, "max": hub_max, "y0": hub_y0, "y1": samples[n - 1].y})
-	return {"samples": samples, "kinds": kinds, "widths": widths, "checkpoints": cps, "hops": w["hops"], "branches": branches, "tower": true, "hubs": hubs, "movers": w["movers"], "loops": w["loops"], "tubes": w["tubes"], "walls": w["walls"], "boosts": w["boosts"], "spiral_towers": w["spiral_towers"], "tags": w["tags"], "banks": w["banks"], "ice": w["ice"], "tires": w["tires"]}
+	return {"samples": samples, "kinds": kinds, "widths": widths, "checkpoints": cps, "hops": w["hops"], "branches": branches, "tower": true, "hubs": hubs, "movers": w["movers"], "loops": w["loops"], "tubes": w["tubes"], "walls": w["walls"], "boosts": w["boosts"], "spiral_towers": w["spiral_towers"], "tags": w["tags"], "banks": w["banks"], "ice": w["ice"], "tires": w["tires"], "run_log": w.get("run_log", [])}
 
 
 static func build_tube(samples: PackedVector3Array, a: int, b: int) -> Node3D:
@@ -1833,7 +1872,7 @@ static func _tw_run(w: Dictionary, rng: RandomNumberGenerator, t: String, m: int
 			var sd2 := 1.0 if rng.randf() < 0.5 else -1.0
 			_tw_seg_run(w, 2, Kind.RAMP, lw, 0.14)
 			var ice_a := (w["samples"] as PackedVector3Array).size() - 1
-			var icy := rng.randf() < 0.3
+			var icy := false # Parte 48: el hielo queda solo en espiral_torre (sube) y espiral_bajada
 			if icy:
 				w["tag_now"] = "ice"
 			_tw_arc_grade(w, rng.randf_range(14.0, 18.0), rng.randf_range(200.0, 290.0), sd2, Kind.RAMP, lw + 0.3, 0.2)
@@ -1846,7 +1885,7 @@ static func _tw_run(w: Dictionary, rng: RandomNumberGenerator, t: String, m: int
 			var sd5 := 1.0 if rng.randf() < 0.5 else -1.0
 			_tw_seg_run(w, 3, Kind.RAMP, lw, 0.04)
 			var ice_b := (w["samples"] as PackedVector3Array).size() - 1
-			var icy2 := rng.randf() < 0.55
+			var icy2 := true # Parte 48 (Edu): una espiral de hielo bajando por pista
 			if icy2:
 				w["tag_now"] = "ice"
 			_tw_arc_grade(w, rng.randf_range(15.0, 19.0), rng.randf_range(200.0, 300.0), sd5, Kind.RAMP, (lw + 0.2) if icy2 else (lw - 0.3), -0.13)
@@ -2197,7 +2236,7 @@ static func build_tower_decor(route: Dictionary, rng: RandomNumberGenerator) -> 
 	var last_sc := -99
 	var a_sc := edu_scale("andamio", 3.6)
 	var a_h: float = (EDU_SIZES["andamio"] as Vector3).y * a_sc
-	for i in range(samples.size() - 1):
+	for i in range(samples.size() - 1 if tower_decor_level >= 1 else 0):
 		if kinds[i] != Kind.CHECKPOINT or i - last_sc < 10:
 			continue
 		var c := samples[i]
@@ -2258,7 +2297,7 @@ static func build_tower_decor(route: Dictionary, rng: RandomNumberGenerator) -> 
 		i0 += 1
 
 	# 2. Vigas reticuladas bajo las vigas angostas y contenedores bajo los tablones
-	for i in range(0, samples.size() - 4, 4):
+	for i in range(0, samples.size() - 4 if tower_decor_level >= 1 else 0, 4):
 		var k := kinds[i]
 		if k != Kind.BEAM and k != Kind.PLANK:
 			continue
@@ -2284,7 +2323,8 @@ static func build_tower_decor(route: Dictionary, rng: RandomNumberGenerator) -> 
 	var ctr := Vector3((bmin.x + bmax.x) * 0.5, 0.0, (bmin.z + bmax.z) * 0.5)
 	var y := bmin.y + 10.0
 	var turn := rng.randf() * TAU
-	while y < bmax.y + 10.0:
+	# Parte 48 (Edu: "hay cosas divagando en el aire"): ya no se ponen (nivel 2 = como antes)
+	while tower_decor_level >= 2 and y < bmax.y + 10.0:
 		turn += rng.randf_range(1.2, 2.4)
 		var pos := ctr + Vector3(cos(turn), 0.0, sin(turn)) * (ring + rng.randf_range(0.0, 14.0))
 		pos.y = y
@@ -2436,7 +2476,7 @@ static func build_tower_decor(route: Dictionary, rng: RandomNumberGenerator) -> 
 	var cn_list := ["contenedor_a_lp", "contenedor_b_lp", "contenedor_c_lp"]
 	var c_sc := edu_scale("contenedor_a", 13.0)
 	var c_h: float = (EDU_SIZES["contenedor_a"] as Vector3).y * c_sc
-	for hb in route.get("hubs", []):
+	for hb in (route.get("hubs", []) if tower_decor_level >= 1 else []):
 		var hmin: Vector2 = hb["min"]
 		var hmax: Vector2 = hb["max"]
 		var hc := Vector3((hmin.x + hmax.x) * 0.5, 0.0, (hmin.y + hmax.y) * 0.5)
@@ -2473,7 +2513,7 @@ static func build_tower_decor(route: Dictionary, rng: RandomNumberGenerator) -> 
 				_put(by_piece, "grua", Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(g_sc, g_sc, g_sc)), hc + Vector3(0.0, gy, 0.0)))
 
 	# 5. Loops y rampas flotando entre las torres (como en su imagen)
-	var deco_n := int(route.get("hubs", []).size()) * 2
+	var deco_n := int(route.get("hubs", []).size()) * 2 if tower_decor_level >= 2 else 0
 	for _k in range(deco_n):
 		var pos := Vector3(rng.randf_range(bmin.x - 30.0, bmax.x + 30.0), rng.randf_range(bmin.y, bmax.y), rng.randf_range(bmin.z - 30.0, bmax.z + 30.0))
 		var clear := true

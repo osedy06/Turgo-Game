@@ -120,6 +120,7 @@ enum RoofAccessory {
 		tuning_parts = value
 		_apply_tuning_parts()
 
+const ENABLE_TUNING_PARTS := false
 const PART_BLOWER := 1
 const PART_WING := 2
 const PART_LIGHTBAR := 4
@@ -972,6 +973,10 @@ func _instance_part(path: String) -> Node3D:
 # Crea (ocultas) las piezas de tuneo de una carrocería; devuelve {bit: [nodos]}.
 func _build_tuning_parts(style: BodyStyle, bp: Node3D, wheel_meshes: Array[Node3D]) -> Dictionary:
 	var out := {}
+	# Parte 48 (optimización): las piezas de tuneo se quitaron del garaje en la Parte 29, pero
+	# se seguían creando ocultas (miles de mallas por partida). Ya no se crean.
+	if not ENABLE_TUNING_PARTS:
+		return out
 	var anchors: Dictionary = STYLE_PART_ANCHORS.get(style, STYLE_PART_ANCHORS[BodyStyle.SPORT])
 	for bit in PART_GLB.keys():
 		var inst := _instance_part(PART_GLB[bit])

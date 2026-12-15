@@ -1402,6 +1402,8 @@ func _world_physics(sea: String) -> Dictionary:
 	return {"grip": 1.0, "grav": 30.0, "speed": 1.0, "wind": 1.0, "note": "Asfalto normal"}
 
 
+# Mapa limpio: cielo, agua y nubes bajas; sin islas ni globos flotando de adorno
+const CLEAN_WORLD := true
 var _underwater: bool = false
 var _bubbles: CPUParticles3D = null
 
@@ -2403,7 +2405,7 @@ func _spawn_scenic_backdrop() -> void:
 
 	# 1. Lush Green Floating Sky Islands spread along long 30-checkpoint (~4.2 km) marathon tracks!
 	_scenic_islands.clear()
-	for i in range(110):
+	for i in range(0 if CLEAN_WORLD else 110):
 		var ix := rng.randf_range(-520.0, 520.0)
 		var iz := rng.randf_range(-4200.0, 120.0)
 		if Vector2(ix, iz).length() < 26.0:
@@ -2544,7 +2546,7 @@ func _spawn_scenic_backdrop() -> void:
 	_scenic_balloons_root.name = "ScenicBalloons"
 	backdrop.add_child(_scenic_balloons_root)
 	var balloon_colors: Array[Color] = [Color("#ff4d2e"), Color("#ffd166"), Color("#00f5d4"), Color("#ec4899"), Color("#a855f7")]
-	for i in range(10):
+	for i in range(0 if CLEAN_WORLD else 10):
 		var ang := (float(i) / 10.0) * TAU + 0.25
 		var b_dist := rng.randf_range(68.0, 125.0)
 		var b_pos := Vector3(cos(ang) * b_dist, rng.randf_range(8.0, 22.0), sin(ang) * b_dist - 40.0)
@@ -2675,7 +2677,8 @@ func _refresh_scenic_island_clearance() -> void:
 			continue
 		var ipos: Vector2 = item["pos"]
 		var min_dist: float = float(item["radius"]) + 13.0
-		var blocked := false
+		# Parte 48 (Edu: "cosas divagando en el aire... vuélalos"): sin islas flotantes de adorno
+		var blocked := CLEAN_WORLD
 
 		if is_instance_valid(parking_arena):
 			# Las pistas flotantes del parqueo llegan hasta ~150 m del centro
