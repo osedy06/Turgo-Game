@@ -4,6 +4,7 @@ extends CanvasLayer
 signal player_count_changed(human_count: int)
 signal open_garage_pressed
 signal close_garage_pressed
+signal open_settings_pressed
 signal garage_slot_selected(slot_index: int)
 signal garage_appearance_changed(slot_index: int, appearance: Dictionary)
 signal start_game_pressed
@@ -21,6 +22,8 @@ signal toggle_ready_pressed
 signal host_start_room_pressed
 signal room_config_changed(config: Dictionary)
 signal back_to_menu_pressed
+signal escape_pressed
+signal bot_difficulty_changed(level: String)
 signal option_hovered(index: int)
 signal option_committed(index: int)
 signal next_round_pressed
@@ -31,6 +34,9 @@ signal continue_endless_pressed
 signal new_match_pressed
 
 var _top_bar: MarginContainer
+var _center_plate: PanelContainer
+var _center_title: Label
+static var _italic: FontVariation
 var _round_label: Label
 var _pieces_label: Label
 var _weather_label: Label
@@ -47,6 +53,8 @@ var _garage_slot_btns: Array[Button] = []
 var _garage_style_btns: Array[Button] = []
 var _garage_wheel_btns: Array[Button] = []
 var _garage_acc_btns: Array[Button] = []
+var _garage_part_btns: Array = [] # piezas de tuneo (botones de encender/apagar)
+var _garage_opt_btns: Dictionary = {} # "finish"/"livery" -> Array[Button]
 var _garage_stat_bars: Array[ProgressBar] = []
 var _garage_perk_lbl: Label
 var _garage_active_slot: int = 0
@@ -85,13 +93,23 @@ const THEME_DEFS: Array[Dictionary] = [
 ]
 
 var _selected_mode: String = "random_circuit"
+var _bot_difficulty: String = "normal"
+var _diff_btns: Dictionary = {} # level -> Button
 var _selected_season: String = "desierto"
 var _parkour_unlocked: Array[String] = ["desierto"]
 var _parkour_completed: Array[String] = []
 var _next_parkour_world_id: String = ""
 var _rand_length: int = 24
 var _rand_tracks: int = 3
-var _rand_style: String = "balanced"
+var _rand_style: String = "circuit"
+var _rand_gearbox: String = "auto"
+var _gear_btns: Dictionary = {}
+var _park_count: int = 5 # puestos que cada jugador debe completar
+var _park_btns: Dictionary = {}
+var _parking_opts_box: PanelContainer
+var _pk_route: String = "climb" # "climb" = Ascenso mortal · "marathon" = Maratón 30 CP
+var _route_btns: Dictionary = {}
+var _parkour_opts_box: PanelContainer
 var _hub_theme_badge: Label
 var _summary_world_lbl: Label
 var _summary_mode_lbl: Label
@@ -138,6 +156,7 @@ var _selected_index: int = 0
 var _countdown_label: Label
 var _race_panel: PanelContainer
 var _speed_label: Label
+var _gauge: Speedometer
 var _status_label: Label
 var _item_panel: PanelContainer
 var _item_label: Label
@@ -166,8 +185,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	if not (event is InputEventKey and event.pressed and not event.echo):
 		return
 
-	if event.keycode == KEY_ESCAPE and not _title_overlay.visible:
-		back_to_menu_pressed.emit()
+	if event.keycode == KEY_ESCAPE:
+		# main.gd decide: en partida abre la pausa, en menús vuelve al inicio.
+		escape_pressed.emit()
 		return
 
 	if _build_panel.visible:
@@ -226,6 +246,14 @@ func sync_garage_state(slot_index: int, appearance: Dictionary) -> void:
 	var ac_idx: int = int(_garage_state.get("accessory", 0))
 	for i in range(_garage_acc_btns.size()):
 		_garage_acc_btns[i].add_theme_stylebox_override("normal", _toggle_style(i == ac_idx, Color("#ec4899")))
+	for key in _garage_opt_btns.keys():
+		var sel: int = int(_garage_state.get(key, 0))
+		var btns: Array = _garage_opt_btns[key]
+		for i in range(btns.size()):
+			(btns[i] as Button).add_theme_stylebox_override("normal", _toggle_style(i == sel, Color("#a855f7")))
+	var parts_mask: int = int(_garage_state.get("parts", 0))
+	for i in range(_garage_part_btns.size()):
+		(_garage_part_btns[i] as Button).add_theme_stylebox_override("normal", _toggle_style((parts_mask & (1 << i)) != 0, Color("#f97316")))
 	_update_garage_class_card(st_idx)
 
 
@@ -341,15 +369,32 @@ func update_top_stats(round_num: int, max_rounds: int, endless: bool, piece_coun
 	_timer_label.text = "%.1fs" % elapsed
 	_timer_label.add_theme_color_override("font_color", Color.WHITE)
 	_progress_bar.value = progress * 100.0
+	_set_center_title("CARRERA", progress)
 
 
-func update_parkour_stats(cp_cur: int, cp_total: int, falls: int, elapsed: float, progress: float) -> void:
+func update_driving_stats(lap_text: String, info_text: String, best_lap_text: String, elapsed: float, progress: float) -> void:
+	_round_label.text = lap_text
+	_pieces_label.text = info_text
+	_score_label.text = best_lap_text
+	_timer_label.text = "%.1fs" % elapsed
+	_timer_label.add_theme_color_override("font_color", Color.WHITE)
+	_progress_bar.value = progress * 100.0
+	_set_center_title("CARRERA", progress)
+
+
+func update_parkour_stats(cp_cur: int, cp_total: int, falls: int, elapsed: float, progress: float, cur_m: float = -1.0, top_m: float = 0.0, best_m: float = 0.0) -> void:
 	_round_label.text = "🎢 PARKOUR EXTREMO"
 	_pieces_label.text = "CP: %d / %d" % [cp_cur, cp_total]
 	_score_label.text = "💥 %d · [R]" % falls
-	_timer_label.text = "⏱ %.1fs" % elapsed
-	_timer_label.add_theme_color_override("font_color", Color("#f472b6"))
+	if cur_m >= 0.0:
+		# Barra de avance en metros subidos (Edu): en vez del tiempo
+		_timer_label.text = "⛰ %d / %d m" % [int(cur_m), int(top_m)]
+		_timer_label.tooltip_text = "Récord de esta partida: %d m" % int(best_m)
+	else:
+		_timer_label.text = "⏱ %.1fs" % elapsed
+	_timer_label.add_theme_color_override("font_color", Color("#f9a8d4"))
 	_progress_bar.value = progress * 100.0
+	_set_center_title("PARKOUR", progress)
 
 
 func update_weather_badge(text: String, accent: Color) -> void:
@@ -365,15 +410,17 @@ func update_collapse_stats(alive_count: int, tiles_left: int, lead_score: int, e
 	_timer_label.text = "%.1fs" % elapsed
 	_timer_label.add_theme_color_override("font_color", Color("#ef4444"))
 	_progress_bar.value = clampf((float(tiles_left) / 37.0) * 100.0, 0.0, 100.0)
+	_set_center_title("COLAPSO", -1.0)
 
 
-func update_parking_stats(claimed: int, total_spots: int, lead_score: int, time_left: float) -> void:
-	_round_label.text = "FASE 1: PARQUEO CAÓTICO (4 AUTOS)"
-	_pieces_label.text = "OCUPADOS: %d / %d" % [claimed, total_spots]
+func update_parking_stats(claimed: int, total_spots: int, lead_score: int, time_left: float, own_mode: bool = false) -> void:
+	_round_label.text = "🅿️ PARQUEO DE RETOS" if own_mode else "FASE 1: PARQUEO CAÓTICO (4 AUTOS)"
+	_pieces_label.text = ("TUS PUESTOS: %d / %d" if own_mode else "OCUPADOS: %d / %d") % [claimed, total_spots]
 	_score_label.text = "LÍDER: %d pts" % lead_score
 	_timer_label.text = "⏱ %.1fs" % maxf(0.0, time_left)
 	_timer_label.add_theme_color_override("font_color", Color("#ef4444") if time_left <= 15.0 else Color("#ffd166"))
 	_progress_bar.value = clampf((float(claimed) / float(maxi(1, total_spots))) * 100.0, 0.0, 100.0)
+	_set_center_title("PARQUEO", -1.0)
 
 
 func update_parking_lock(active_spot: ParkingSpot) -> void:
@@ -384,6 +431,10 @@ func update_parking_lock(active_spot: ParkingSpot) -> void:
 	if active_spot.is_contested:
 		_park_label.text = "⚔️ %s — ¡EN DISPUTA! ¡Empuja fuera al rival!" % active_spot.spot_name.to_upper()
 		_park_label.add_theme_color_override("font_color", Color("#ef4444"))
+		_park_bar.value = active_spot.park_progress * 100.0
+	elif active_spot.is_misaligned:
+		_park_label.text = "🅿️ %s — ¡MÉTETE DERECHO EN LA BAHÍA!" % active_spot.spot_name.to_upper()
+		_park_label.add_theme_color_override("font_color", Color("#facc15"))
 		_park_bar.value = active_spot.park_progress * 100.0
 	elif active_spot.is_too_fast:
 		_park_label.text = "🅿️ %s — ¡FRENA PARA ESTACIONAR!" % active_spot.spot_name.to_upper()
@@ -396,29 +447,24 @@ func update_parking_lock(active_spot: ParkingSpot) -> void:
 		_park_bar.value = active_spot.park_progress * 100.0
 
 
-func update_item_hud(p1_item: String, p2_item: String = "", two_players: bool = false) -> void:
-	var txt := "J1: %s" % _format_item_name(p1_item, "F")
-	if two_players:
-		txt += "\nJ2: %s" % _format_item_name(p2_item, "M")
-	_item_label.text = txt
-	var has_any := p1_item != "" or (two_players and p2_item != "")
-	_item_label.add_theme_color_override("font_color", Color("#ffd166") if has_any else Color("#94a3b8"))
+func update_live_position(position: int, total: int) -> void:
+	# Posición en vivo durante la carrera (1° … N°). position <= 0 oculta el panel.
+	if position <= 0 or total <= 1:
+		_item_panel.visible = false
+		return
+	_item_panel.visible = true
+	_item_label.text = "POSICIÓN  %d° / %d" % [position, total]
+	var col := Color("#ffd166") if position == 1 else (Color("#e2e8f0") if position <= 2 else Color("#94a3b8"))
+	_item_label.add_theme_color_override("font_color", col)
 
 
-func _format_item_name(item_id: String, key_hint: String) -> String:
-	match item_id:
-		"nitro":
-			return "⚡ NITRO TURBO [%s]" % key_hint
-		"shockwave":
-			return "💥 ONDA DE CHOQUE [%s]" % key_hint
-		"shield":
-			return "🛡️ ESCUDO NEÓN [%s]" % key_hint
-		_:
-			return "Sin ítem (recoge cubos ?)"
-
-
-func update_telemetry(speed_kmh: float, is_boost: bool, is_drift: bool, drift_ready: bool, is_ice: bool) -> void:
-	_speed_label.text = "%03d KM/H" % int(round(speed_kmh))
+func update_telemetry(speed_kmh: float, is_boost: bool, is_drift: bool, drift_ready: bool, is_ice: bool, gear: int = 0, manual: bool = false, nitro: float = 0.0) -> void:
+	var gear_txt := ""
+	if gear > 0:
+		gear_txt = "   %s%d" % ["M" if manual else "A", gear]
+	_speed_label.text = "%03d KM/H%s" % [int(round(speed_kmh)), gear_txt]
+	if _gauge != null:
+		_gauge.set_values(speed_kmh, ("%s%d" % ["M" if manual else "A", gear]) if gear > 0 else "", is_boost, is_drift, nitro)
 	if is_boost:
 		_status_label.text = "⚡ ¡TURBO ACTIVO!"
 		_status_label.add_theme_color_override("font_color", Color("#00f5d4"))
@@ -435,7 +481,7 @@ func update_telemetry(speed_kmh: float, is_boost: bool, is_drift: bool, drift_re
 		if _human_players == 2:
 			_status_label.text = "J1: WASD+Espacio · J2: Flechas+Ctrl/Enter · C: Zoom"
 		else:
-			_status_label.text = "WASD/Flechas · Espacio: Derrape · V: Vista · C/Rueda: Zoom · R: Reiniciar"
+			_status_label.text = "WASD/Flechas · Espacio: Derrape · V: Vista · C/Rueda: Zoom · R: Reaparecer · M: Música · Esc: Pausa"
 		_status_label.add_theme_color_override("font_color", Color("#cbd5e1"))
 
 
@@ -584,6 +630,14 @@ func show_parking_competition_result(winner_name: String, podium_text: String, c
 	_modal_btn_secondary.visible = true
 
 
+func _set_bot_difficulty(level: String) -> void:
+	_bot_difficulty = level
+	var cols := {"facil": Color("#4ade80"), "normal": Color("#38bdf8"), "dificil": Color("#f43f5e")}
+	for k in _diff_btns.keys():
+		(_diff_btns[k] as Button).add_theme_stylebox_override("normal", _toggle_style(str(k) == level, cols.get(k, Color.WHITE)))
+	bot_difficulty_changed.emit(level)
+
+
 func _set_human_players(count: int) -> void:
 	_human_players = count
 	if _btn_1p and _btn_2p:
@@ -591,9 +645,9 @@ func _set_human_players(count: int) -> void:
 		_btn_2p.add_theme_stylebox_override("normal", _toggle_style(count == 2, Color("#f97316")))
 	if _ctrl_lbl:
 		if count == 2:
-			_ctrl_lbl.text = "J1 (Rojo): WASD + Espacio (Derrape)   •   J2 (Azul): Flechas + Enter/Ctrl (Derrape)\nC / Rueda: Zoom   •   Esc: Menú"
+			_ctrl_lbl.text = "J1 (Rojo): WASD + Espacio (Derrape) o Mando 1   •   J2 (Azul): Flechas + Enter/Ctrl (Derrape) o Mando 2\nC / Rueda: Zoom   •   Esc / Start: Pausa"
 		else:
-			_ctrl_lbl.text = "J1 (Rojo): WASD o Flechas + Espacio (Derrape)   •   Compites contra 3 Bots IA\nC / Rueda: Zoom   •   R: Reaparecer   •   Esc: Menú"
+			_ctrl_lbl.text = "J1 (Rojo): WASD o Flechas + Espacio (Derrape) o Mando (RT/LT, stick, RB derrape, A salto)\nC / Rueda: Zoom   •   R / Select: Reaparecer   •   Esc / Start: Pausa"
 	player_count_changed.emit(count)
 
 
@@ -662,6 +716,7 @@ func _on_modal_primary() -> void:
 				"length": _rand_length,
 				"tracks": _rand_tracks,
 				"style": _rand_style,
+				"gearbox": _rand_gearbox,
 				"season": _selected_season,
 				"seed": 0,
 			})
@@ -672,7 +727,7 @@ func _on_modal_primary() -> void:
 		"parkour_next":
 			next_parkour_world_pressed.emit(_next_parkour_world_id)
 		"parkour_end":
-			start_selected_mode_pressed.emit({"mode": "gta_parkour", "season": _selected_season})
+			start_selected_mode_pressed.emit({"mode": "gta_parkour", "season": _selected_season, "route": _pk_route})
 
 
 func _on_modal_secondary() -> void:
@@ -698,12 +753,13 @@ func _build_ui() -> void:
 	top_hbox.add_theme_constant_override("separation", 12)
 	_top_bar.add_child(top_hbox)
 
-	var menu_btn := _make_action_button("MENÚ", Color("#cbd5e1"))
-	menu_btn.custom_minimum_size = Vector2(82, 40)
+	var menu_btn := _make_action_button("≡  MENÚ", Color("#cbd5e1"))
+	menu_btn.custom_minimum_size = Vector2(110, 44)
+	_style_hud_button(menu_btn, Color("#38bdf8"))
 	menu_btn.pressed.connect(func(): back_to_menu_pressed.emit())
 	top_hbox.add_child(menu_btn)
 
-	var left_pill := _make_pill(Color(0.05, 0.08, 0.14, 0.88), Color("#f59e0b"), 2)
+	var left_pill := _make_hud_plate(Color(0.05, 0.08, 0.14, 0.88), Color("#f59e0b"), 2)
 	top_hbox.add_child(left_pill)
 	var left_row := HBoxContainer.new()
 	left_row.add_theme_constant_override("separation", 16)
@@ -713,41 +769,62 @@ func _build_ui() -> void:
 	left_row.add_child(_round_label)
 	left_row.add_child(_pieces_label)
 
-	var mid_pill := _make_pill(Color(0.05, 0.08, 0.14, 0.88), Color("#f59e0b"), 2)
-	mid_pill.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	top_hbox.add_child(mid_pill)
-	var mid_row := HBoxContainer.new()
-	mid_row.add_theme_constant_override("separation", 12)
-	mid_pill.add_child(mid_row)
+	# Espacio libre: el cartel central va aparte, anclado arriba al centro
+	var mid_space := Control.new()
+	mid_space.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mid_space.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top_hbox.add_child(mid_space)
+	_center_plate = _make_hud_plate(Color(), Color("#22d3ee"), 2, true)
+	_center_plate.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_center_plate.offset_left = -165
+	_center_plate.offset_right = 165
+	_center_plate.offset_top = 10
+	_center_plate.offset_bottom = 10
+	_center_plate.grow_vertical = Control.GROW_DIRECTION_END
+	_center_plate.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_center_plate)
+	var mid_row := VBoxContainer.new()
+	mid_row.add_theme_constant_override("separation", 0)
+	mid_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	_center_plate.add_child(mid_row)
+	_center_title = _make_label("INICIO", 34, Color("#f1f5f9"))
+	_center_title.add_theme_font_override("font", hud_italic_font())
+	_center_title.add_theme_constant_override("outline_size", 8)
+	_center_title.add_theme_color_override("font_outline_color", Color("#0b1220"))
+	_center_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	mid_row.add_child(_center_title)
 	_progress_bar = ProgressBar.new()
 	_progress_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_progress_bar.custom_minimum_size = Vector2(150, 22)
+	_progress_bar.custom_minimum_size = Vector2(150, 6)
 	_progress_bar.max_value = 100.0
 	_progress_bar.show_percentage = false
 	var bar_bg := StyleBoxFlat.new()
 	bar_bg.bg_color = Color("#1e293b")
-	bar_bg.set_corner_radius_all(8)
+	bar_bg.set_corner_radius_all(3)
 	var bar_fill := StyleBoxFlat.new()
 	bar_fill.bg_color = Color("#00f5d4")
-	bar_fill.set_corner_radius_all(8)
+	bar_fill.set_corner_radius_all(3)
 	_progress_bar.add_theme_stylebox_override("background", bar_bg)
 	_progress_bar.add_theme_stylebox_override("fill", bar_fill)
-	_timer_label = _make_label("0.0s", 17, Color.WHITE)
-	mid_row.add_child(_progress_bar)
+	_timer_label = _make_label("0.0s", 18, Color.WHITE)
+	_timer_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_timer_label.add_theme_constant_override("outline_size", 5)
+	_timer_label.add_theme_color_override("font_outline_color", Color("#0b1220"))
 	mid_row.add_child(_timer_label)
+	mid_row.add_child(_progress_bar)
 
-	var weather_pill := _make_pill(Color(0.05, 0.08, 0.14, 0.88), Color("#fb923c"), 2)
+	var weather_pill := _make_hud_plate(Color(0.05, 0.08, 0.14, 0.88), Color("#fb923c"), 2)
 	top_hbox.add_child(weather_pill)
 	_weather_label = _make_label("🏜️ CAÑÓN DEL DESIERTO", 13, Color("#ffd166"))
 	weather_pill.add_child(_weather_label)
 
-	var right_pill := _make_pill(Color(0.05, 0.08, 0.14, 0.88), Color("#38bdf8"), 2)
+	var right_pill := _make_hud_plate(Color(0.05, 0.08, 0.14, 0.88), Color("#38bdf8"), 2)
 	top_hbox.add_child(right_pill)
 	_score_label = _make_label("LÍDER: 0 pts", 16, Color("#38bdf8"))
 	right_pill.add_child(_score_label)
 
 	# Live 4-Car Leaderboard (Top-Left below bar)
-	_leaderboard_panel = _make_pill(Color(0.06, 0.09, 0.16, 0.84), Color("#334155"), 1)
+	_leaderboard_panel = _make_hud_plate(Color(0.06, 0.09, 0.16, 0.84), Color("#334155"), 1)
 	_leaderboard_panel.set_anchors_preset(Control.PRESET_TOP_LEFT)
 	_leaderboard_panel.offset_left = 18
 	_leaderboard_panel.offset_right = 246
@@ -764,8 +841,8 @@ func _build_ui() -> void:
 	_toast_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	_toast_label.offset_left = -380
 	_toast_label.offset_right = 380
-	_toast_label.offset_top = 76
-	_toast_label.offset_bottom = 126
+	_toast_label.offset_top = 124
+	_toast_label.offset_bottom = 174
 	_toast_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_toast_label.add_theme_font_size_override("font_size", 25)
 	_toast_label.add_theme_constant_override("outline_size", 7)
@@ -788,7 +865,7 @@ func _build_ui() -> void:
 	add_child(_countdown_label)
 
 	# 3. Parking Lock-In Progress Panel (Bottom-Center)
-	_park_panel = _make_pill(Color(0.06, 0.09, 0.16, 0.92), Color("#00f5d4"), 2)
+	_park_panel = _make_hud_plate(Color(0.06, 0.09, 0.16, 0.92), Color("#00f5d4"), 2)
 	_park_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
 	_park_panel.offset_left = -260
 	_park_panel.offset_right = 260
@@ -813,12 +890,12 @@ func _build_ui() -> void:
 	park_vbox.add_child(_park_bar)
 
 	# 4. Race Telemetry Bottom-Right (Cyber-Neon Speedometer!)
-	_race_panel = _make_pill(Color(0.04, 0.08, 0.15, 0.88), Color("#00f5d4"), 2)
+	_race_panel = _make_hud_plate(Color(0.04, 0.08, 0.15, 0.88), Color("#00f5d4"), 2)
 	_race_panel.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	_race_panel.offset_left = -495
-	_race_panel.offset_right = -18
-	_race_panel.offset_top = -108
-	_race_panel.offset_bottom = -18
+	_race_panel.offset_left = -470
+	_race_panel.offset_right = -14
+	_race_panel.offset_top = -212
+	_race_panel.offset_bottom = -152
 	add_child(_race_panel)
 
 	var race_vbox := VBoxContainer.new()
@@ -830,25 +907,38 @@ func _build_ui() -> void:
 	_speed_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_status_label = _make_label("WASD · Espacio: Derrape · Shift/F: Salto · V: Vista · C: Zoom · R: Reiniciar", 12, Color("#cbd5e1"))
 	_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	# Ajusta el texto de ayuda en varias líneas para que el panel no se salga de la pantalla.
+	_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_race_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	race_vbox.add_child(_speed_label)
 	race_vbox.add_child(_status_label)
+	# El número de texto lo reemplaza el velocímetro neón de abajo a la derecha
+	_speed_label.visible = false
+	_gauge = Speedometer.new()
+	_gauge.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	_gauge.offset_left = -470
+	_gauge.offset_right = -14
+	_gauge.offset_top = -144
+	_gauge.offset_bottom = -14
+	_gauge.follow = _race_panel
+	add_child(_gauge)
 
-	# 4B. Held Power-Up Item Pill (Bottom-Left)
-	_item_panel = _make_pill(Color(0.06, 0.09, 0.16, 0.88), Color("#a855f7"), 2)
+	# 4B. Live race position pill (Bottom-Left)
+	_item_panel = _make_hud_plate(Color(0.06, 0.09, 0.16, 0.88), Color("#a855f7"), 2)
 	_item_panel.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	_item_panel.offset_left = 18
-	_item_panel.offset_right = 340
+	_item_panel.offset_right = 270
 	_item_panel.offset_top = -84
 	_item_panel.offset_bottom = -18
 	_item_panel.visible = false
 	add_child(_item_panel)
 
-	_item_label = _make_label("J1: Sin ítem (recoge cubos ?)", 15, Color("#94a3b8"))
+	_item_label = _make_label("POSICIÓN  1° / 4", 22, Color("#ffd166"))
 	_item_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_item_panel.add_child(_item_label)
 
 	# 5. Build Phase Panel (Bottom)
-	_build_panel = _make_pill(Color(0.06, 0.09, 0.16, 0.90), Color("#38bdf8"), 2)
+	_build_panel = _make_hud_plate(Color(0.06, 0.09, 0.16, 0.90), Color("#38bdf8"), 2)
 	_build_panel.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
 	_build_panel.offset_left = 24
 	_build_panel.offset_right = -24
@@ -990,7 +1080,7 @@ func _build_selection_hub() -> void:
 	top_row.add_child(_hub_tab_rooms_btn)
 
 	var tab_garage_btn := Button.new()
-	tab_garage_btn.text = "🎨  GARAJE 3D"
+	tab_garage_btn.text = "🎨  GARAJE"
 	tab_garage_btn.custom_minimum_size = Vector2(154, 40)
 	tab_garage_btn.add_theme_font_size_override("font_size", 15)
 	tab_garage_btn.add_theme_color_override("font_color", Color("#ffd166"))
@@ -998,6 +1088,16 @@ func _build_selection_hub() -> void:
 	tab_garage_btn.add_theme_stylebox_override("hover", _toggle_style(true, Color("#ffd166")))
 	tab_garage_btn.pressed.connect(func(): open_garage_pressed.emit())
 	top_row.add_child(tab_garage_btn)
+
+	var tab_settings_btn := Button.new()
+	tab_settings_btn.text = "⚙  AJUSTES"
+	tab_settings_btn.custom_minimum_size = Vector2(140, 40)
+	tab_settings_btn.add_theme_font_size_override("font_size", 15)
+	tab_settings_btn.add_theme_color_override("font_color", Color("#e2e8f0"))
+	tab_settings_btn.add_theme_stylebox_override("normal", _toggle_style(false, Color("#94a3b8")))
+	tab_settings_btn.add_theme_stylebox_override("hover", _toggle_style(true, Color("#94a3b8")))
+	tab_settings_btn.pressed.connect(func(): open_settings_pressed.emit())
+	top_row.add_child(tab_settings_btn)
 
 	var status_pill := _make_pill(Color(0.08, 0.11, 0.20, 0.90), Color("#334155"), 1)
 	top_row.add_child(status_pill)
@@ -1011,9 +1111,12 @@ func _build_selection_hub() -> void:
 	body_margin.add_theme_constant_override("margin_right", 24)
 	body_margin.add_theme_constant_override("margin_top", 84)
 	body_margin.add_theme_constant_override("margin_bottom", 18)
+	# Este contenedor cubre toda la pantalla: no debe tragarse los clics de los botones de arriba (Garaje).
+	body_margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_title_overlay.add_child(body_margin)
 
 	var content_stack := Control.new()
+	content_stack.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	content_stack.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	content_stack.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	body_margin.add_child(content_stack)
@@ -1083,7 +1186,10 @@ func _build_hub_modes_view(parent: Control) -> void:
 		theme_grid.add_child(sb)
 		_season_btns[sid] = sb
 
-	var left_tip := _make_label("💡 Gira el mundo en vivo detrás del menú\n🎨 Entra al GARAJE 3D para elegir tu auto", 11, Color("#94a3b8"))
+	var left_tip := _make_label("💡 Gira el mundo en vivo detrás del menú\n🎨 Entra al GARAJE para elegir tu auto", 11, Color("#94a3b8"))
+	for wl in [_summary_world_lbl, _summary_mode_lbl, rules_lbl, left_tip]:
+		(wl as Label).autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		(wl as Label).custom_minimum_size.x = 120
 	left_tip.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	left_vb.add_child(left_tip)
 
@@ -1094,10 +1200,10 @@ func _build_hub_modes_view(parent: Control) -> void:
 	_hub_modes_view.add_child(right_panel)
 
 	var right_vb := VBoxContainer.new()
-	right_vb.add_theme_constant_override("separation", 12)
+	right_vb.add_theme_constant_override("separation", 8)
 	right_panel.add_child(right_vb)
 
-	var hero_title := _make_label("🔥  ELIGE TU MODO  🔥", 30, Color("#ffd166"))
+	var hero_title := _make_label("🔥  ELIGE TU MODO  🔥", 26, Color("#ffd166"))
 	hero_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hero_title.add_theme_constant_override("outline_size", 6)
 	hero_title.add_theme_color_override("font_outline_color", Color("#9d174d"))
@@ -1113,21 +1219,21 @@ func _build_hub_modes_view(parent: Control) -> void:
 		{
 			"id": "gta_parkour",
 			"title": "PARKOUR\nEXTREMO",
-			"sub": "Obstáculos • Saltos • Acrobacias",
+			"sub": "Escalar • Saltos al vacío • Sin barandas",
 			"img": "res://assets/ui/card_parkour.jpg",
 			"color": Color("#f97316"),
 		},
 		{
 			"id": "random_circuit",
 			"title": "CARRERA",
-			"sub": "Velocidad • Pistas • Rivales",
+			"sub": "De A a B • Curvas cerradas • Pura conducción",
 			"img": "res://assets/ui/card_carrera.jpg",
 			"color": Color("#ec4899"),
 		},
 		{
 			"id": "parking_chaos",
-			"title": "PARQUEO\nCAÓTICO",
-			"sub": "Precisión • Derrape • Caos",
+			"title": "PARQUEO\nDE RETOS",
+			"sub": "Al azar • Saltos • Precisión",
 			"img": "res://assets/ui/card_parqueo.jpg",
 			"color": Color("#fb7185"),
 		},
@@ -1162,7 +1268,7 @@ func _build_hub_modes_view(parent: Control) -> void:
 		tex_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 		tex_rect.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		tex_rect.size_flags_vertical = Control.SIZE_EXPAND_FILL
-		tex_rect.custom_minimum_size = Vector2(0, 130)
+		tex_rect.custom_minimum_size = Vector2(0, 108)
 		card_vb.add_child(tex_rect)
 
 		var title_lbl := _make_label(md["title"], 22, Color.WHITE)
@@ -1203,15 +1309,16 @@ func _build_hub_modes_view(parent: Control) -> void:
 	var tr_vb := VBoxContainer.new()
 	tr_vb.add_theme_constant_override("separation", 5)
 	opt_grid.add_child(tr_vb)
-	tr_vb.add_child(_make_label("🛣️  Tramos", 13, Color("#e2e8f0")))
+	tr_vb.visible = false # el largo ya no se elige: las pistas son siempre largas
+	tr_vb.add_child(_make_label("📏  Largo", 13, Color("#e2e8f0")))
 	var tr_row := HBoxContainer.new()
 	tr_row.add_theme_constant_override("separation", 6)
 	tr_vb.add_child(tr_row)
 	_len_btns.clear()
 	for lv in [16, 24, 34]:
 		var lb := Button.new()
-		lb.text = "%d" % lv
-		lb.custom_minimum_size = Vector2(54, 34)
+		lb.text = {16: "Corta", 24: "Media", 34: "Larga"}[lv]
+		lb.custom_minimum_size = Vector2(62, 34)
 		lb.add_theme_font_size_override("font_size", 14)
 		lb.add_theme_color_override("font_color", Color.WHITE)
 		var l_val: int = lv
@@ -1222,8 +1329,9 @@ func _build_hub_modes_view(parent: Control) -> void:
 	# Block B: Pistas
 	var pi_vb := VBoxContainer.new()
 	pi_vb.add_theme_constant_override("separation", 5)
+	pi_vb.visible = false # Carrera = solo de punto A a punto B (sin vueltas)
 	opt_grid.add_child(pi_vb)
-	pi_vb.add_child(_make_label("🏁  Pistas", 13, Color("#ffd166")))
+	pi_vb.add_child(_make_label("🔁  Vueltas", 13, Color("#ffd166")))
 	var pi_row := HBoxContainer.new()
 	pi_row.add_theme_constant_override("separation", 6)
 	pi_vb.add_child(pi_row)
@@ -1246,10 +1354,11 @@ func _build_hub_modes_view(parent: Control) -> void:
 	opt_grid.add_child(st_vb)
 	var st_top := HBoxContainer.new()
 	st_top.add_theme_constant_override("separation", 6)
+	st_top.visible = false # un solo trazado: A → B
 	st_vb.add_child(st_top)
-	st_top.add_child(_make_label("🎛️ Estilo:", 13, Color("#e2e8f0")))
+	st_top.add_child(_make_label("🛣️ Trazado:", 13, Color("#e2e8f0")))
 	_style_btns.clear()
-	for st in [{"id": "balanced", "label": "Equil."}, {"id": "jumps", "label": "Saltos"}, {"id": "traps", "label": "Trampas"}]:
+	for st in [{"id": "circuit", "label": "Circuito"}, {"id": "sprint", "label": "A → B"}]:
 		var sid: String = st["id"]
 		var sb := Button.new()
 		sb.text = st["label"]
@@ -1260,6 +1369,23 @@ func _build_hub_modes_view(parent: Control) -> void:
 		sb.pressed.connect(func(): _set_random_style(sid))
 		st_top.add_child(sb)
 		_style_btns[sid] = sb
+
+	var gear_row := HBoxContainer.new()
+	gear_row.add_theme_constant_override("separation", 6)
+	st_vb.add_child(gear_row)
+	gear_row.add_child(_make_label("⚙️ Caja:", 13, Color("#e2e8f0")))
+	_gear_btns.clear()
+	for gb_def in [{"id": "auto", "label": "Automática"}, {"id": "manual", "label": "Manual (E/Q · Y/X)"}]:
+		var gid: String = gb_def["id"]
+		var gb := Button.new()
+		gb.text = gb_def["label"]
+		gb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		gb.custom_minimum_size = Vector2(68, 30)
+		gb.add_theme_font_size_override("font_size", 13)
+		gb.add_theme_color_override("font_color", Color.WHITE)
+		gb.pressed.connect(func(): _set_gearbox(gid))
+		gear_row.add_child(gb)
+		_gear_btns[gid] = gb
 
 	var seed_row := HBoxContainer.new()
 	seed_row.add_theme_constant_override("separation", 6)
@@ -1272,13 +1398,58 @@ func _build_hub_modes_view(parent: Control) -> void:
 	_seed_input.add_theme_font_size_override("font_size", 12)
 	seed_row.add_child(_seed_input)
 
+	# 3B. Opciones de Parkour: tipo de ruta
+	_parkour_opts_box = _make_pill(Color(0.10, 0.05, 0.10, 0.94), Color("#f97316"), 2)
+	_parkour_opts_box.visible = false
+	right_vb.add_child(_parkour_opts_box)
+	var pk_row := HBoxContainer.new()
+	pk_row.add_theme_constant_override("separation", 8)
+	_parkour_opts_box.add_child(pk_row)
+	pk_row.add_child(_make_label("🧗 Ruta:", 13, Color("#fed7aa")))
+	_route_btns.clear()
+	for rd in [{"id": "climb", "label": "Ascenso mortal (sube sin barandas)"}, {"id": "marathon", "label": "Maratón 30 CP"}]:
+		var rid: String = rd["id"]
+		var rb := Button.new()
+		rb.text = rd["label"]
+		rb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		rb.custom_minimum_size = Vector2(80, 32)
+		rb.add_theme_font_size_override("font_size", 13)
+		rb.add_theme_color_override("font_color", Color.WHITE)
+		rb.pressed.connect(func(): _set_parkour_route(rid))
+		pk_row.add_child(rb)
+		_route_btns[rid] = rb
+
+	# 3C. Opciones de Parqueo
+	_parking_opts_box = _make_pill(Color(0.05, 0.08, 0.14, 0.94), Color("#22d3ee"), 2)
+	_parking_opts_box.visible = false
+	right_vb.add_child(_parking_opts_box)
+	var pa_row := HBoxContainer.new()
+	pa_row.add_theme_constant_override("separation", 8)
+	_parking_opts_box.add_child(pa_row)
+	pa_row.add_child(_make_label("🅿️ Puestos:", 13, Color("#a5f3fc")))
+	_park_btns.clear()
+	for pd in [{"id": 5, "label": "5 puestos"}, {"id": 10, "label": "10 puestos"}]:
+		var pid: int = pd["id"]
+		var pb := Button.new()
+		pb.text = pd["label"]
+		pb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		pb.custom_minimum_size = Vector2(80, 32)
+		pb.add_theme_font_size_override("font_size", 13)
+		pb.add_theme_color_override("font_color", Color.WHITE)
+		pb.pressed.connect(func(): _set_parking_count(pid))
+		pa_row.add_child(pb)
+		_park_btns[pid] = pb
+
 	_mode_hint_lbl = _make_label("", 13, Color("#f1f5f9"))
 	_mode_hint_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	# Con autowrap el texto largo ya no ensancha el panel (antes se salía de la ventana)
+	_mode_hint_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_mode_hint_lbl.custom_minimum_size = Vector2(200, 0)
 	_mode_hint_lbl.visible = false
 	right_vb.add_child(_mode_hint_lbl)
 
 	# 4. Players & Bots Toggle Row
-	var p_hdr := _make_label("JUGADORES & BOTS", 12, Color("#38bdf8"))
+	var p_hdr := _make_label("JUGADORES", 12, Color("#38bdf8"))
 	right_vb.add_child(p_hdr)
 
 	var players_row := HBoxContainer.new()
@@ -1286,7 +1457,7 @@ func _build_hub_modes_view(parent: Control) -> void:
 	right_vb.add_child(players_row)
 
 	_btn_1p = Button.new()
-	_btn_1p.text = "👤  1 JUGADOR + 3 BOTS"
+	_btn_1p.text = "👤  1 JUGADOR"
 	_btn_1p.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_btn_1p.custom_minimum_size = Vector2(0, 42)
 	_btn_1p.add_theme_font_size_override("font_size", 15)
@@ -1295,7 +1466,7 @@ func _build_hub_modes_view(parent: Control) -> void:
 	players_row.add_child(_btn_1p)
 
 	_btn_2p = Button.new()
-	_btn_2p.text = "👥  2 JUGADORES + 2 BOTS"
+	_btn_2p.text = "👥  2 JUGADORES (pantalla dividida)"
 	_btn_2p.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_btn_2p.custom_minimum_size = Vector2(0, 42)
 	_btn_2p.add_theme_font_size_override("font_size", 15)
@@ -1303,11 +1474,31 @@ func _build_hub_modes_view(parent: Control) -> void:
 	_btn_2p.pressed.connect(func(): _set_human_players(2))
 	players_row.add_child(_btn_2p)
 
+	# 4B. Dificultad de los bots
+	var diff_row := HBoxContainer.new()
+	diff_row.add_theme_constant_override("separation", 8)
+	right_vb.add_child(diff_row)
+	diff_row.visible = false # sin bots
+	diff_row.add_child(_make_label("🤖 Bots:", 13, Color("#e2e8f0")))
+	_diff_btns.clear()
+	for d in [{"id": "facil", "label": "Fácil"}, {"id": "normal", "label": "Normal"}, {"id": "dificil", "label": "Difícil"}]:
+		var did: String = d["id"]
+		var db := Button.new()
+		db.text = d["label"]
+		db.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		db.custom_minimum_size = Vector2(0, 32)
+		db.add_theme_font_size_override("font_size", 13)
+		db.add_theme_color_override("font_color", Color.WHITE)
+		db.pressed.connect(func(): _set_bot_difficulty(did))
+		diff_row.add_child(db)
+		_diff_btns[did] = db
+	_set_bot_difficulty(_bot_difficulty)
+
 	# 5. Fiery Giant Hero Launch CTA Button ("▶ ¡ARRANCAR!")
 	var play_btn := Button.new()
 	play_btn.text = "▶   ¡ARRANCAR!"
 	play_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	play_btn.custom_minimum_size = Vector2(0, 56)
+	play_btn.custom_minimum_size = Vector2(0, 50)
 	play_btn.add_theme_font_size_override("font_size", 26)
 	play_btn.add_theme_color_override("font_color", Color.WHITE)
 	play_btn.add_theme_constant_override("outline_size", 5)
@@ -1332,9 +1523,12 @@ func _build_hub_modes_view(parent: Control) -> void:
 	_ctrl_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	right_vb.add_child(_ctrl_lbl)
 
-	_set_random_length(24)
-	_set_random_tracks(3)
-	_set_random_style("balanced")
+	_set_random_length(34)
+	_set_random_tracks(1)
+	_set_random_style("sprint")
+	_set_gearbox("auto")
+	_set_parkour_route("climb")
+	_set_parking_count(5)
 	_set_selected_season("desierto")
 
 
@@ -1493,7 +1687,9 @@ func _build_hub_rooms_view(parent: Control) -> void:
 		room_theme_grid.add_child(rsb)
 		_room_season_btns[sid] = rsb
 
-	_room_rand_row.add_child(_make_label("T:", 12, Color("#cbd5e1")))
+	var t_lbl := _make_label("T:", 12, Color("#cbd5e1"))
+	t_lbl.visible = false
+	_room_rand_row.add_child(t_lbl)
 	_room_len_btns.clear()
 	for lv in [16, 24, 34]:
 		var lb := Button.new()
@@ -1507,6 +1703,7 @@ func _build_hub_rooms_view(parent: Control) -> void:
 			_refresh_room_config_ui()
 			room_config_changed.emit(_room_cfg)
 		)
+		lb.visible = false
 		_room_rand_row.add_child(lb)
 		_room_len_btns[lv] = lb
 
@@ -1647,11 +1844,12 @@ func _refresh_summary_labels() -> void:
 				for w in ProgressManager.PARKOUR_CAMPAIGN:
 					if _parkour_completed.has(str(w["id"])):
 						done_cnt += 1
-				_summary_mode_lbl.text = "🎢 CAMPAÑA PARKOUR: %d / %d MUNDOS" % [done_cnt, ProgressManager.PARKOUR_CAMPAIGN.size()]
+				var route_txt := "ASCENSO MULTIRRUTA"
+				_summary_mode_lbl.text = "🎢 PARKOUR · %s · %d / %d MUNDOS" % [route_txt, done_cnt, ProgressManager.PARKOUR_CAMPAIGN.size()]
 			"parking_chaos":
-				_summary_mode_lbl.text = "🅿️ MODO: PARQUEO CAÓTICO (8 ZONAS)"
+				_summary_mode_lbl.text = "🅿️ PARQUEO DE RETOS · %d PUESTOS POR JUGADOR" % _park_count
 			_:
-				_summary_mode_lbl.text = "🏁 CARRERA: %d TRAMOS · %d PISTA(S)" % [_rand_length, _rand_tracks]
+				_summary_mode_lbl.text = "🏁 CARRERA · 🎲 MUNDO AL AZAR · CAJA %s" % [_rand_gearbox.to_upper()]
 
 
 func _select_local_mode(mode_id: String) -> void:
@@ -1677,13 +1875,17 @@ func _select_local_mode(mode_id: String) -> void:
 	var is_rand := (mode_id == "random_circuit")
 	if _random_opts_box:
 		_random_opts_box.visible = is_rand
+	if _parkour_opts_box:
+		_parkour_opts_box.visible = false # Parkour es una sola modalidad (Ascenso con varias rutas)
+	if _parking_opts_box:
+		_parking_opts_box.visible = (mode_id == "parking_chaos")
 	if _mode_hint_lbl:
 		_mode_hint_lbl.visible = not is_rand
 		match mode_id:
 			"gta_parkour":
-				_mode_hint_lbl.text = "🎢 Ruta Parkour en Equipo (6 Mundos): supera cada mundo para desbloquear el siguiente · [Shift/F] Salto · [R] Respawn."
+				_mode_hint_lbl.text = "🧗 Sube hasta la cima: en cada tramo eliges tu camino (principal, saltos o vigas). Todas las rutas llevan al mismo checkpoint · [Shift/F] Salto · [R] Checkpoint"
 			"parking_chaos":
-				_mode_hint_lbl.text = "🅿️ Parqueo Caótico: Arena abierta de 4 autos · Frena en parqueos libres y disputa con puro volante."
+				_mode_hint_lbl.text = _parking_hint()
 	# If entering Parkour while a locked world is selected, snap to highest unlocked campaign world!
 	if mode_id == "gta_parkour" and not _is_world_unlocked_in_parkour(_selected_season):
 		var best := "desierto"
@@ -1712,8 +1914,39 @@ func _set_random_tracks(tc: int) -> void:
 func _set_random_style(sid: String) -> void:
 	_rand_style = sid
 	for k in _style_btns.keys():
-		var col := Color("#22c55e") if str(k) == "balanced" else Color("#ec4899")
+		var col := Color("#22c55e") if str(k) == "circuit" else Color("#ec4899")
 		(_style_btns[k] as Button).add_theme_stylebox_override("normal", _toggle_style(str(k) == sid, col))
+	# Las vueltas solo aplican al circuito
+	for k in _tracks_btns.keys():
+		(_tracks_btns[k] as Button).disabled = (sid != "circuit")
+	_refresh_summary_labels()
+
+
+func _set_parking_count(pid: int) -> void:
+	_park_count = pid
+	for k in _park_btns.keys():
+		(_park_btns[k] as Button).add_theme_stylebox_override("normal", _toggle_style(int(k) == pid, Color("#22d3ee")))
+	if _mode_hint_lbl and _selected_mode == "parking_chaos":
+		_mode_hint_lbl.text = _parking_hint()
+	_refresh_summary_labels()
+
+
+func _parking_hint() -> String:
+	return "🅿️ Pistas flotantes que cambian en cada partida: retos al azar (doble salto, tablones en zigzag, isla, puente angosto, laberinto…). Estaciona en TODOS. Si caes, vuelves al anillo. Gana quien termine primero."
+
+
+func _set_parkour_route(rid: String) -> void:
+	_pk_route = rid
+	for k in _route_btns.keys():
+		(_route_btns[k] as Button).add_theme_stylebox_override("normal", _toggle_style(str(k) == rid, Color("#f97316")))
+	_refresh_summary_labels()
+
+
+func _set_gearbox(gid: String) -> void:
+	_rand_gearbox = gid
+	for k in _gear_btns.keys():
+		(_gear_btns[k] as Button).add_theme_stylebox_override("normal", _toggle_style(str(k) == gid, Color("#facc15")))
+	_refresh_summary_labels()
 
 
 func _get_theme_color(sid: String) -> Color:
@@ -1759,6 +1992,9 @@ func _on_launch_local_pressed() -> void:
 		"length": _rand_length,
 		"tracks": _rand_tracks,
 		"style": _rand_style,
+		"gearbox": _rand_gearbox,
+		"route": _pk_route,
+		"park_count": _park_count,
 		"season": _selected_season,
 		"seed": seed_val,
 	}
@@ -1820,7 +2056,7 @@ func update_room_state(slots: Array[Dictionary], config: Dictionary, is_host: bo
 			sw.color = slot_colors[i % slot_colors.size()]
 			row.add_child(sw)
 
-			var role_tag := "👑 HOST" if peer_id == 1 else ("👤 JUGADOR" if peer_id > 1 else "🤖 BOT IA")
+			var role_tag := "👑 HOST" if peer_id == 1 else ("👤 JUGADOR" if peer_id > 1 else "— libre —")
 			var name_lbl := _make_label("P%d  %s   (%s)" % [i + 1, p_name, role_tag], 14, Color.WHITE if peer_id != 0 else Color("#94a3b8"))
 			name_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			row.add_child(name_lbl)
@@ -1988,44 +2224,32 @@ func _build_garage_panel() -> void:
 		wheel_row.add_child(wb)
 		_garage_wheel_btns.append(wb)
 
-	# Roof accessory selector
-	gv.add_child(_make_label("ACCESORIO DE TECHO", 12, Color("#94a3b8")))
-	var acc_row := HBoxContainer.new()
-	acc_row.add_theme_constant_override("separation", 7)
-	gv.add_child(acc_row)
-	_garage_acc_btns.clear()
-	var acc_names := ["Ninguno", "🚨 Sirena", "🚀 Cohetes", "👑 Corona"]
-	for i in range(acc_names.size()):
-		var ab := Button.new()
-		ab.text = acc_names[i]
-		ab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		ab.custom_minimum_size = Vector2(0, 34)
-		ab.add_theme_font_size_override("font_size", 13)
-		ab.add_theme_color_override("font_color", Color.WHITE)
-		var a_idx := i
-		ab.pressed.connect(func():
-			_garage_state["accessory"] = a_idx
-			sync_garage_state(_garage_active_slot, _garage_state)
-			garage_appearance_changed.emit(_garage_active_slot, _garage_state)
-		)
-		acc_row.add_child(ab)
-		_garage_acc_btns.append(ab)
+	# (Edu: sin accesorios de techo ni piezas de tuneo; en su lugar más pinturas y colores)
+	# Tuneo de pintura: acabado y vinilo
+	_add_garage_option_row(gv, "ACABADO DE PINTURA", "finish", ["✨ Brillante", "💎 Metálico", "🌑 Mate", "🪞 Cromo", "🫧 Perlado", "🎨 Satinado", "🦎 Camaleón", "💡 Neón"])
+	_add_garage_option_row(gv, "VINILO / DISEÑO", "livery", ["Liso", "Doble franja", "Dos tonos", "Cuadros", "Rayo", "🔥 Llamas", "🪖 Camuflaje", "🌅 Degradado", "⬛ Carbono", "🐯 Tigre"])
 
 	# Color swatch rows
 	var body_palette: Array[Color] = [
-		Color("#ff4d2e"), Color("#38bdf8"), Color("#facc15"), Color("#a855f7"),
-		Color("#22c55e"), Color("#ff6b00"), Color("#ec4899"), Color("#f8fafc"), Color("#1e293b"),
+		Color("#ff4d2e"), Color("#dc2626"), Color("#be123c"), Color("#7f1d1d"), Color("#ff6b00"), Color("#f59e0b"),
+		Color("#facc15"), Color("#fde047"), Color("#84cc16"), Color("#22c55e"), Color("#15803d"), Color("#065f46"),
+		Color("#14b8a6"), Color("#00f5d4"), Color("#0ea5e9"), Color("#38bdf8"), Color("#2563eb"), Color("#1e3a8a"),
+		Color("#6366f1"), Color("#a855f7"), Color("#7e22ce"), Color("#ec4899"), Color("#f472b6"), Color("#fda4af"),
+		Color("#d4af37"), Color("#b45309"), Color("#78350f"), Color("#a3a3a3"), Color("#64748b"), Color("#334155"),
+		Color("#1e293b"), Color("#0a0a0a"), Color("#f8fafc"), Color("#e7e5e4"), Color("#c0c0c0"), Color("#556b2f"),
 	]
 	var stripe_palette: Array[Color] = [
-		Color("#f8fafc"), Color("#0f172a"), Color("#ffd166"), Color("#00f5d4"),
-		Color("#ff4d2e"), Color("#ec4899"), Color("#22c55e"),
+		Color("#f8fafc"), Color("#0f172a"), Color("#0a0a0a"), Color("#ffd166"), Color("#facc15"), Color("#00f5d4"),
+		Color("#38bdf8"), Color("#2563eb"), Color("#ff4d2e"), Color("#dc2626"), Color("#ff6b00"), Color("#ec4899"),
+		Color("#a855f7"), Color("#22c55e"), Color("#84cc16"), Color("#d4af37"), Color("#c0c0c0"), Color("#64748b"),
 	]
 	var neon_palette: Array[Color] = [
-		Color("#00f5d4"), Color("#ffd166"), Color("#ff4d2e"), Color("#ec4899"),
-		Color("#38bdf8"), Color("#22c55e"), Color("#a855f7"),
+		Color("#00f5d4"), Color("#ffd166"), Color("#ff4d2e"), Color("#ec4899"), Color("#38bdf8"), Color("#22c55e"),
+		Color("#a855f7"), Color("#f8fafc"), Color("#ff6b00"), Color("#84cc16"), Color("#2563eb"), Color("#facc15"),
 	]
 	var rim_palette: Array[Color] = [
-		Color("#e2e8f0"), Color("#ffd166"), Color("#1e293b"), Color("#00f5d4"), Color("#ff4d2e"),
+		Color("#e2e8f0"), Color("#c0c0c0"), Color("#ffd166"), Color("#d4af37"), Color("#1e293b"), Color("#0a0a0a"),
+		Color("#00f5d4"), Color("#ff4d2e"), Color("#38bdf8"), Color("#ec4899"), Color("#22c55e"), Color("#a855f7"),
 	]
 
 	_add_swatch_section(gv, "COLOR PRINCIPAL (CARROCERÍA)", "body", body_palette)
@@ -2047,7 +2271,10 @@ func _build_garage_panel() -> void:
 		_garage_state["rim"] = rim_palette[randi() % rim_palette.size()]
 		_garage_state["style"] = randi() % 5
 		_garage_state["wheels"] = randi() % 4
-		_garage_state["accessory"] = randi() % 4
+		_garage_state["accessory"] = 0
+		_garage_state["finish"] = randi() % 8
+		_garage_state["livery"] = randi() % 10
+		_garage_state["parts"] = 0
 		sync_garage_state(_garage_active_slot, _garage_state)
 		garage_appearance_changed.emit(_garage_active_slot, _garage_state)
 	)
@@ -2058,6 +2285,33 @@ func _build_garage_panel() -> void:
 	done_btn.custom_minimum_size = Vector2(0, 42)
 	done_btn.pressed.connect(func(): close_garage_pressed.emit())
 	actions.add_child(done_btn)
+
+
+func _add_garage_option_row(gv: VBoxContainer, title: String, key: String, names: Array) -> void:
+	gv.add_child(_make_label(title, 12, Color("#94a3b8")))
+	var row := GridContainer.new() # varias filas: hay muchos acabados y vinilos
+	row.columns = 4 if names.size() % 4 == 0 else 5
+	row.add_theme_constant_override("h_separation", 6)
+	row.add_theme_constant_override("v_separation", 6)
+	gv.add_child(row)
+	var btns: Array = []
+	for i in range(names.size()):
+		var b := Button.new()
+		b.text = str(names[i])
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.clip_text = true
+		b.custom_minimum_size = Vector2(0, 34)
+		b.add_theme_font_size_override("font_size", 12)
+		b.add_theme_color_override("font_color", Color.WHITE)
+		var v := i
+		b.pressed.connect(func():
+			_garage_state[key] = v
+			sync_garage_state(_garage_active_slot, _garage_state)
+			garage_appearance_changed.emit(_garage_active_slot, _garage_state)
+		)
+		row.add_child(b)
+		btns.append(b)
+	_garage_opt_btns[key] = btns
 
 
 func _update_garage_class_card(style_idx: int) -> void:
@@ -2080,8 +2334,9 @@ func _update_garage_class_card(style_idx: int) -> void:
 
 func _add_swatch_section(parent: VBoxContainer, title: String, key: String, colors: Array[Color]) -> void:
 	parent.add_child(_make_label(title, 13, Color("#94a3b8")))
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 7)
+	var row := HFlowContainer.new() # se acomoda en varias filas si hay muchos colores
+	row.add_theme_constant_override("h_separation", 7)
+	row.add_theme_constant_override("v_separation", 6)
 	parent.add_child(row)
 	for col in colors:
 		var btn := Button.new()
@@ -2118,6 +2373,72 @@ func _make_pill(bg: Color = Color(0.06, 0.09, 0.16, 0.84), border: Color = Color
 	sb.content_margin_bottom = 10
 	pc.add_theme_stylebox_override("panel", sb)
 	return pc
+
+
+func _set_center_title(mode_word: String, progress: float) -> void:
+	# Cartel central: INICIO al arrancar, META al final, si no el nombre del modo
+	if _center_title == null:
+		return
+	var t := mode_word
+	if progress >= 0.0 and progress < 0.03:
+		t = "INICIO"
+	elif progress >= 0.97:
+		t = "META"
+	if _center_title.text != t:
+		_center_title.text = t
+
+
+static func hud_italic_font() -> FontVariation:
+	# Letra cursiva y gruesa para títulos y velocidad (sin archivos de fuente extra)
+	if _italic == null:
+		_italic = FontVariation.new()
+		_italic.base_font = ThemeDB.fallback_font
+		_italic.variation_embolden = 0.9
+		_italic.variation_transform = Transform2D(Vector2(1.0, 0.0), Vector2(0.24, 1.0), Vector2.ZERO)
+	return _italic
+
+
+static func hud_plate_style(accent: Color, big := false) -> StyleBoxFlat:
+	# Placa metálica biselada (esquinas cortadas, inclinada) con brillo del color de acento
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.05, 0.09, 0.15, 0.90)
+	sb.border_color = Color(0.62, 0.68, 0.76, 0.95)
+	sb.set_border_width_all(3)
+	sb.border_width_bottom = 4
+	sb.set_corner_radius_all(14 if big else 10)
+	sb.corner_detail = 1
+	sb.skew = Vector2(0.14, 0.0)
+	sb.shadow_color = Color(accent, 0.55)
+	sb.shadow_size = 7
+	sb.anti_aliasing = true
+	sb.content_margin_left = 22
+	sb.content_margin_right = 22
+	sb.content_margin_top = 8 if big else 9
+	sb.content_margin_bottom = 8 if big else 9
+	return sb
+
+
+func _make_hud_plate(_bg: Color, accent: Color, _w: int = 2, big := false) -> PanelContainer:
+	var pc := PanelContainer.new()
+	var acc := accent if accent.get_luminance() > 0.25 else Color("#38bdf8")
+	pc.add_theme_stylebox_override("panel", hud_plate_style(acc, big))
+	return pc
+
+
+func _style_hud_button(btn: Button, accent: Color) -> void:
+	var n := hud_plate_style(accent)
+	n.content_margin_top = 6
+	n.content_margin_bottom = 6
+	var hv := n.duplicate() as StyleBoxFlat
+	hv.bg_color = Color(0.09, 0.16, 0.26, 0.95)
+	hv.shadow_size = 11
+	btn.add_theme_stylebox_override("normal", n)
+	btn.add_theme_stylebox_override("hover", hv)
+	btn.add_theme_stylebox_override("pressed", hv)
+	btn.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	btn.add_theme_color_override("font_color", Color("#e2e8f0"))
+	btn.add_theme_color_override("font_hover_color", Color.WHITE)
+	btn.add_theme_font_size_override("font_size", 17)
 
 
 func _make_label(text: String, size: int, color: Color) -> Label:

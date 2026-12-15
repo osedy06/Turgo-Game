@@ -27,6 +27,10 @@ enum GameState {
 const CAR_SCENE: PackedScene = preload("res://scenes/car.tscn")
 const MAX_ROUNDS := 5
 const PARKING_START_TIME := 68.0
+const PARKING_TIME_BASE := 70.0
+const PARKING_TIME_PER_SPOT := 34.0
+const PARKING_OWN_POINTS: Array[int] = [150, 100, 60, 30]
+const PARKING_OWN_PARTIAL_PTS := 20 # por puesto, si se acaba el tiempo sin terminar
 const FINISH_POINTS: Array[int] = [150, 100, 60, 30]
 
 const RACER_COLORS: Array[Color] = [
@@ -46,12 +50,17 @@ var race_elapsed: float = 0.0
 var race_finish_grace: float = -1.0
 var parking_time_left: float = PARKING_START_TIME
 
-var racers: Array[CarController] = []
+var racers: Array[CarController] = [] # solo los carros en juego (sin bots)
+var all_cars: Array[CarController] = [] # los 4 carros (índice = puesto/slot)
 var racer_appearances: Array[Dictionary] = [
 	{"body": Color("#5b21b6"), "secondary": Color("#f8fafc"), "neon": Color("#4ade20"), "rim": Color("#475569"), "style": CarVisualBase.BodyStyle.MONSTER_3D, "wheels": CarVisualBase.WheelStyle.NEON_RING, "accessory": CarVisualBase.RoofAccessory.NONE},
 	{"body": Color("#ef4444"), "secondary": Color("#f8fafc"), "neon": Color("#00f5d4"), "rim": Color("#e2e8f0"), "style": CarVisualBase.BodyStyle.SPORT, "wheels": CarVisualBase.WheelStyle.SPORT, "accessory": CarVisualBase.RoofAccessory.NONE},
 	{"body": Color("#eab308"), "secondary": Color("#f8fafc"), "neon": Color("#00f5d4"), "rim": Color("#1e293b"), "style": CarVisualBase.BodyStyle.FORMULA, "wheels": CarVisualBase.WheelStyle.SLICK_WIDE, "accessory": CarVisualBase.RoofAccessory.NONE},
 	{"body": Color("#16a34a"), "secondary": Color("#f8fafc"), "neon": Color("#ffd166"), "rim": Color("#ffd166"), "style": CarVisualBase.BodyStyle.OFFROAD, "wheels": CarVisualBase.WheelStyle.MONSTER, "accessory": CarVisualBase.RoofAccessory.NONE},
+	{"body": Color("#ec4899"), "secondary": Color("#0f172a"), "neon": Color("#38bdf8"), "rim": Color("#e2e8f0"), "style": CarVisualBase.BodyStyle.MUSCLE_V8, "wheels": CarVisualBase.WheelStyle.SPORT, "accessory": CarVisualBase.RoofAccessory.NONE},
+	{"body": Color("#0ea5e9"), "secondary": Color("#f8fafc"), "neon": Color("#ff4d2e"), "rim": Color("#1e293b"), "style": CarVisualBase.BodyStyle.SPORT, "wheels": CarVisualBase.WheelStyle.NEON_RING, "accessory": CarVisualBase.RoofAccessory.NONE},
+	{"body": Color("#f97316"), "secondary": Color("#0f172a"), "neon": Color("#22c55e"), "rim": Color("#ffd166"), "style": CarVisualBase.BodyStyle.MONSTER_3D, "wheels": CarVisualBase.WheelStyle.MONSTER, "accessory": CarVisualBase.RoofAccessory.NONE},
+	{"body": Color("#f8fafc"), "secondary": Color("#be123c"), "neon": Color("#a855f7"), "rim": Color("#e2e8f0"), "style": CarVisualBase.BodyStyle.FORMULA, "wheels": CarVisualBase.WheelStyle.SLICK_WIDE, "accessory": CarVisualBase.RoofAccessory.NONE},
 ]
 var scores: Dictionary = {} # CarController -> int
 var round_finish_order: Array[CarController] = []
@@ -64,6 +73,16 @@ var current_draft: Array[Dictionary] = []
 var parking_arena: ParkingArena = null
 var collapse_arena: CollapseArena = null
 var _garage_turntable: Node3D = null
+var start_menu: StartMenu = null
+var _classic_menu := false # el jugador abrió el menú anterior ("Más modos")
+var _garage_from_lobby := false
+var _menu_return_lobby := false
+# Fondo del garaje: la imagen del taller futurista de Edu detrás del carro.
+const GARAGE_BACKDROP_TEX := "res://assets/ui/edu/taller_garaje.jpg"
+var _garage_backdrop: CanvasLayer = null
+var _garage_shadow: MeshInstance3D = null
+var _garage_env_saved: Array = []
+var _garage_spin := 0.0
 var _scenic_islands: Array[Dictionary] = []
 var _scenic_rock_mat: StandardMaterial3D = null
 var _scenic_grass_mat: StandardMaterial3D = null
@@ -74,12 +93,29 @@ var _scenic_clouds_root: Node3D = null
 var _scenic_balloons_root: Node3D = null
 var _space_decor_root: Node3D = null
 var _scenic_ocean_mesh: MeshInstance3D = null
+var _ocean_y := -48.0 # agua base: justo debajo de la pista más baja
 var active_season: String = "cielo"
 var sfx: SFXManager = null
 var net: NetworkManager = null
 var weather: WeatherDirector = null
 var ghost: GhostRecorder = null
 var progress: ProgressManager = null
+var pause_menu: PauseMenu = null
+var settings_panel: SettingsPanel = null
+var _applying_net_event: bool = false
+var bot_difficulty: String = "normal" # facil / normal / dificil
+# Modo Carreras (pura conducción): usa GameMode.RANDOM_CIRCUIT con esta bandera
+var driving_mode: bool = false
+var driving_cfg: Dictionary = {"layout": "circuit", "length": 24, "laps": 3, "gearbox": "auto"}
+var _lap_start_time: float = 0.0
+var _best_lap_time: float = -1.0
+const BOT_SKILLS := {
+	"facil": [0.84, 0.81, 0.78],
+	"normal": [0.96, 0.93, 0.90],
+	"dificil": [1.01, 0.99, 0.97],
+}
+# Cuánto ajusta la IA su ritmo según la distancia al jugador (más alto = carreras más parejas)
+const BOT_RUBBER := {"facil": 1.0, "normal": 0.8, "dificil": 0.45}
 var _net_sync_accum: float = 0.0
 var _online_client_pieces_received: int = 0
 var last_random_config: Dictionary = {"length": 30, "style": "balanced", "seed": 0}
@@ -89,6 +125,10 @@ var _last_record_line: String = ""
 var cup_active: bool = false
 var cup_act: int = 1
 var parkour_total_checkpoints: int = 0
+var _parkour_best_m := 0.0
+var parking_count: int = 5 # cuántos puestos debe completar cada jugador (5 o 10)
+var parking_finish_order: Array[CarController] = []
+var parkour_route: String = "climb" # "climb" = Ascenso mortal · "marathon" = Maratón de 30 CP
 var collapse_elapsed: float = 0.0
 var collapse_elim_order: Array[CarController] = []
 
@@ -98,6 +138,7 @@ var collapse_elim_order: Array[CarController] = []
 @onready var car_p1: CarController = $Car
 @onready var cam: GameCamera = $GameCamera
 @onready var hud: GameHUD = $GameHUD
+var _parkour_loading := false
 
 
 func _ready() -> void:
@@ -105,6 +146,8 @@ func _ready() -> void:
 	sfx = SFXManager.new()
 	sfx.name = "SFXManager"
 	add_child(sfx)
+	AudioSettings.setup()
+	_setup_music()
 
 	net = NetworkManager.new()
 	net.name = "NetworkManager"
@@ -113,8 +156,8 @@ func _ready() -> void:
 	net.connection_status_changed.connect(_on_net_connection_status_changed)
 	net.remote_match_start_requested.connect(_on_net_match_start_requested)
 	net.remote_car_state_received.connect(_on_net_car_state_received)
-	net.remote_powerup_used.connect(_on_net_powerup_used)
 	net.remote_build_piece_committed.connect(_on_net_build_piece_committed)
+	net.remote_race_event.connect(_on_net_race_event)
 
 	weather = WeatherDirector.new()
 	weather.name = "WeatherDirector"
@@ -153,7 +196,27 @@ func _ready() -> void:
 	hud.toggle_ready_pressed.connect(func(): net.toggle_local_ready())
 	hud.host_start_room_pressed.connect(func(): net.host_start_match())
 	hud.room_config_changed.connect(func(cfg: Dictionary): net.update_room_config(cfg))
-	hud.back_to_menu_pressed.connect(_return_to_menu)
+	hud.back_to_menu_pressed.connect(_leave_to_menu)
+	hud.escape_pressed.connect(_on_escape_pressed)
+	hud.bot_difficulty_changed.connect(func(level: String): bot_difficulty = level)
+
+	pause_menu = PauseMenu.new()
+	pause_menu.name = "PauseMenu"
+	add_child(pause_menu)
+	pause_menu.resume_pressed.connect(_close_pause)
+	pause_menu.respawn_pressed.connect(_on_pause_respawn)
+	pause_menu.quit_to_menu_pressed.connect(_leave_to_menu)
+	settings_panel = SettingsPanel.new()
+	settings_panel.name = "SettingsPanel"
+	add_child(settings_panel)
+	pause_menu.settings_pressed.connect(func():
+		pause_menu._root.visible = false
+		settings_panel.open())
+	settings_panel.closed.connect(func():
+		if pause_menu.is_open:
+			pause_menu._root.visible = true
+			pause_menu._resume_btn.grab_focus())
+	hud.open_settings_pressed.connect(func(): settings_panel.open())
 	hud.option_hovered.connect(_on_option_hovered)
 	hud.option_committed.connect(_on_option_committed)
 	hud.next_round_pressed.connect(_advance_to_next_round)
@@ -163,23 +226,61 @@ func _ready() -> void:
 	hud.continue_endless_pressed.connect(_continue_endless)
 	hud.new_match_pressed.connect(_start_build_race_mode)
 
+	_setup_start_menu()
 	hud.set_parkour_progress(progress.unlocked_worlds, progress.completed_worlds)
 	hud.update_room_state(net.room_slots, net.room_config, net.is_host)
 	_apply_season_theme("desierto")
 	_return_to_menu()
 
 
+# Menú de inicio y salas de espera con los diseños de Edu (scripts/start_menu.gd).
+func _setup_start_menu() -> void:
+	start_menu = StartMenu.new()
+	start_menu.name = "StartMenu"
+	start_menu.main_ref = self
+	add_child(start_menu)
+	start_menu.open_garage_pressed.connect(func():
+		_garage_from_lobby = start_menu.is_in_lobby()
+		start_menu.hide_all()
+		_open_garage())
+	start_menu.open_settings_pressed.connect(func(): settings_panel.open())
+	start_menu.open_classic_pressed.connect(func():
+		start_menu.hide_all()
+		_classic_menu = true
+		hud.show_title_screen())
+	start_menu.launch_local.connect(func(cfg: Dictionary):
+		_menu_return_lobby = true
+		_launch_mode_from_config(cfg))
+	start_menu.human_count_changed.connect(_on_player_count_changed)
+	start_menu.car_style_changed.connect(func(st: int):
+		racer_appearances[0]["style"] = st
+		_apply_appearance_to_racer(0)
+		_save_garage()
+		net.update_local_appearance(racer_appearances[0]))
+	start_menu.host_room.connect(func(p_name: String):
+		net.host_room(p_name, racer_appearances[0]))
+	start_menu.join_room.connect(func(ip: String, p_name: String):
+		net.join_room(ip, p_name, racer_appearances[0]))
+	start_menu.leave_room.connect(_on_leave_room_pressed)
+	start_menu.toggle_ready.connect(func(): net.toggle_local_ready())
+	start_menu.host_start.connect(func():
+		_menu_return_lobby = true
+		net.host_start_match())
+	start_menu.room_config_changed.connect(func(cfg: Dictionary): net.update_room_config(cfg))
+
+
 func _init_racers() -> void:
 	racers.clear()
 	racers.append(car_p1)
-	for i in range(1, 4):
+	for i in range(1, NetworkManager.MAX_PLAYERS):
 		var extra_car := CAR_SCENE.instantiate() as CarController
 		extra_car.name = "Racer_%d" % (i + 1)
 		add_child(extra_car)
 		racers.append(extra_car)
+	all_cars = racers.duplicate()
 
-	var lane_offsets := [0.0, -1.35, 1.35, 0.45]
-	var skills := [1.0, 0.96, 0.92, 0.89]
+	var lane_offsets := [0.0, -1.35, 1.35, 0.45, -0.45, 0.9, -0.9, 1.8]
+	var skills := [1.0, 0.96, 0.92, 0.89, 0.87, 0.85, 0.83, 0.81]
 	for i in range(racers.size()):
 		var c := racers[i]
 		_apply_appearance_to_racer(i)
@@ -190,29 +291,70 @@ func _init_racers() -> void:
 		c.fell_off.connect(_on_car_fell_off)
 		c.boosted.connect(_on_car_boosted)
 		c.bumped.connect(_on_car_bumped)
-		c.powerup_collected.connect(_on_powerup_collected)
-		c.powerup_used.connect(_on_powerup_used)
+		c.drift_tier_reached.connect(_on_car_drift_tier)
+		c.lap_completed.connect(_on_car_lap_completed)
 		c.checkpoint_reached.connect(_on_car_checkpoint_reached)
 
+	_load_garage()
 	_configure_roster()
 
 
+const GARAGE_SAVE_PATH := "user://garage.cfg"
+const GARAGE_KEYS := ["body", "secondary", "neon", "rim", "style", "wheels", "accessory", "finish", "livery", "parts"]
+
+
+# Guarda el diseño de los carros de los jugadores (P1 y P2) para que no se pierda al cerrar el juego.
+func _save_garage() -> void:
+	var cfg := ConfigFile.new()
+	for i in range(mini(2, racer_appearances.size())):
+		var app: Dictionary = racer_appearances[i]
+		for k in GARAGE_KEYS:
+			if app.has(k):
+				cfg.set_value("slot_%d" % i, k, app[k])
+	cfg.save(GARAGE_SAVE_PATH)
+
+
+func _load_garage() -> void:
+	var cfg := ConfigFile.new()
+	if cfg.load(GARAGE_SAVE_PATH) != OK:
+		return
+	for i in range(mini(2, racer_appearances.size())):
+		var sec := "slot_%d" % i
+		if not cfg.has_section(sec):
+			continue
+		var app: Dictionary = racer_appearances[i].duplicate()
+		for k in GARAGE_KEYS:
+			if cfg.has_section_key(sec, k):
+				var v = cfg.get_value(sec, k)
+				if k in ["body", "secondary", "neon", "rim"]:
+					if v is Color:
+						app[k] = v
+				elif typeof(v) == TYPE_INT or typeof(v) == TYPE_FLOAT:
+					app[k] = int(v)
+		racer_appearances[i] = app
+
+
 func _apply_appearance_to_racer(idx: int) -> void:
-	if idx < 0 or idx >= racers.size() or idx >= racer_appearances.size():
+	if idx < 0 or idx >= all_cars.size() or idx >= racer_appearances.size():
 		return
 	var app := racer_appearances[idx]
-	racers[idx].apply_full_appearance(
+	all_cars[idx].apply_full_appearance(
 		app["body"],
 		app["secondary"],
 		app["neon"],
 		app["rim"],
 		int(app.get("style", 0)) as CarVisualBase.BodyStyle,
 		int(app.get("wheels", 0)) as CarVisualBase.WheelStyle,
-		int(app.get("accessory", 0)) as CarVisualBase.RoofAccessory
+		CarVisualBase.RoofAccessory.NONE, # accesorios de techo quitados (Edu)
+		int(app.get("finish", 0)),
+		int(app.get("livery", 0)),
+		0 # piezas de tuneo quitadas (Edu): se ignoran aunque estén en un guardado viejo
 	)
 
 
 func _open_garage() -> void:
+	if is_instance_valid(start_menu):
+		start_menu.hide_all()
 	state = GameState.GARAGE
 	cup_active = false
 	if weather:
@@ -231,7 +373,9 @@ func _show_garage_turntable(show: bool) -> void:
 	if show and not is_instance_valid(_garage_turntable):
 		_garage_turntable = Node3D.new()
 		_garage_turntable.name = "GarageTurntable"
-		_garage_turntable.position = Vector3(0.0, 0.05, -7.2)
+		_garage_turntable.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+		# El disco mide 0.22 de alto: su cara de arriba queda en y = 0, donde se apoya el carro.
+		_garage_turntable.position = Vector3(0.0, -0.11, -7.2)
 		add_child(_garage_turntable)
 
 		var base_mat := StandardMaterial3D.new()
@@ -283,17 +427,171 @@ func _show_garage_turntable(show: bool) -> void:
 		v_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		_garage_turntable.add_child(v_ring)
 
+		_build_garage_showroom(_garage_turntable)
+
 	if is_instance_valid(_garage_turntable):
 		_garage_turntable.visible = show
+	_set_garage_backdrop(show)
+	# Sala de exhibición limpia: se oculta la pista y el paisaje mientras estás en el garaje.
+	var scenic := get_node_or_null("ScenicBackdrop") as Node3D
+	if scenic:
+		scenic.visible = not show
+	if is_instance_valid(track_manager):
+		track_manager.visible = not show
+
+
+# Muestra la foto del taller como fondo: el 3D del showroom se oculta (menos las luces)
+# y el carro se dibuja encima, apoyado sobre la plataforma circular de la imagen.
+func _set_garage_backdrop(show: bool) -> void:
+	if show and not is_instance_valid(_garage_backdrop):
+		_garage_backdrop = CanvasLayer.new()
+		_garage_backdrop.layer = -10
+		var tr := TextureRect.new()
+		tr.texture = load(GARAGE_BACKDROP_TEX)
+		tr.set_anchors_preset(Control.PRESET_FULL_RECT)
+		tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_garage_backdrop.add_child(tr)
+		add_child(_garage_backdrop)
+		# Sombra suave bajo el carro para que no parezca flotando sobre la foto
+		_garage_shadow = MeshInstance3D.new()
+		var pm := PlaneMesh.new()
+		pm.size = Vector2(5.2, 5.2)
+		_garage_shadow.mesh = pm
+		var g := Gradient.new()
+		g.set_color(0, Color(0, 0, 0, 0.78))
+		g.set_color(1, Color(0, 0, 0, 0.0))
+		var gt := GradientTexture2D.new()
+		gt.gradient = g
+		gt.fill = GradientTexture2D.FILL_RADIAL
+		gt.fill_from = Vector2(0.5, 0.5)
+		gt.fill_to = Vector2(0.5, 0.0)
+		var sm := StandardMaterial3D.new()
+		sm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		sm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		sm.albedo_texture = gt
+		_garage_shadow.material_override = sm
+		_garage_shadow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_garage_shadow.position = Vector3(0.0, 0.01, -7.2)
+		_garage_shadow.scale = Vector3(1.0, 1.0, 0.62)
+		add_child(_garage_shadow)
+	if is_instance_valid(_garage_backdrop):
+		_garage_backdrop.visible = show
+	if is_instance_valid(_garage_shadow):
+		_garage_shadow.visible = show
+	# Del showroom 3D solo quedan las luces: la foto ya trae piso, plataforma y paredes.
+	if is_instance_valid(_garage_turntable):
+		for ch in _garage_turntable.find_children("*", "GeometryInstance3D", true, false):
+			(ch as GeometryInstance3D).visible = not show
+	var env: Environment = weather._world_env.environment if weather and is_instance_valid(weather._world_env) else null
+	if env:
+		if show and _garage_env_saved.is_empty():
+			_garage_env_saved = [env.background_mode, env.fog_enabled, env.volumetric_fog_enabled]
+			env.background_mode = Environment.BG_CANVAS
+			env.fog_enabled = false
+			env.volumetric_fog_enabled = false
+		elif not show and not _garage_env_saved.is_empty():
+			env.background_mode = _garage_env_saved[0]
+			env.fog_enabled = _garage_env_saved[1]
+			env.volumetric_fog_enabled = _garage_env_saved[2]
+			_garage_env_saved = []
+	if weather:
+		weather.set_post_fx_visible(not show)
+	if not show:
+		_garage_spin = 0.0
+		for c in all_cars:
+			if is_instance_valid(c) and is_instance_valid(c._visual_root):
+				c._visual_root.rotation.y = 0.0
+
+
+# Piso oscuro, paredes curvas y focos de estudio para que el carro luzca solo.
+func _build_garage_showroom(root: Node3D) -> void:
+	var floor_mat := StandardMaterial3D.new()
+	floor_mat.albedo_color = Color("#0b1220")
+	floor_mat.metallic = 0.0
+	floor_mat.roughness = 0.4
+	var floor_mi := MeshInstance3D.new()
+	var fm := CylinderMesh.new()
+	fm.top_radius = 26.0
+	fm.bottom_radius = 26.0
+	fm.height = 0.1
+	fm.radial_segments = 48
+	floor_mi.mesh = fm
+	floor_mi.position.y = -0.12
+	floor_mi.material_override = floor_mat
+	root.add_child(floor_mi)
+
+	# Rayas del piso tipo taller
+	var stripe_mat := VisualProps.make_emissive_mat(Color("#f59e0b"), 0.9, 0.4)
+	for k in range(8):
+		var a := TAU * float(k) / 8.0
+		var st := MeshInstance3D.new()
+		var sb := BoxMesh.new()
+		sb.size = Vector3(0.22, 0.02, 6.0)
+		st.mesh = sb
+		st.position = Vector3(sin(a) * 8.0, -0.06, cos(a) * 8.0)
+		st.rotation.y = a
+		st.material_override = stripe_mat
+		st.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(st)
+
+	# Pared cilíndrica oscura (se ve desde dentro)
+	var wall_mat := StandardMaterial3D.new()
+	wall_mat.albedo_color = Color("#0a0f1c")
+	wall_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	wall_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var wall := MeshInstance3D.new()
+	var wm := CylinderMesh.new()
+	wm.top_radius = 24.0
+	wm.bottom_radius = 24.0
+	wm.height = 30.0
+	wm.radial_segments = 48
+	wm.cap_top = false
+	wm.cap_bottom = false
+	wall.mesh = wm
+	wall.position.y = 14.9
+	wall.material_override = wall_mat
+	wall.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(wall)
+
+	# Franjas de neón en la pared
+	var neon_cols := [Color("#00f5d4"), Color("#f43f5e")]
+	for j in range(2):
+		var band := MeshInstance3D.new()
+		var tm := TorusMesh.new()
+		tm.inner_radius = 23.7
+		tm.outer_radius = 23.9
+		tm.rings = 64
+		tm.ring_segments = 4
+		band.mesh = tm
+		band.position.y = 2.2 + 3.2 * float(j)
+		band.material_override = VisualProps.make_emissive_mat(neon_cols[j], 2.4, 0.2)
+		band.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(band)
+
+	# Focos de estudio
+	for k in range(3):
+		var a := TAU * float(k) / 3.0 + 0.4
+		var spot := SpotLight3D.new()
+		spot.position = Vector3(sin(a) * 6.5, 7.5, cos(a) * 6.5)
+		root.add_child(spot)
+		spot.look_at_from_position(spot.position + root.global_position, root.global_position + Vector3(0, 0.6, 0), Vector3.UP)
+		spot.spot_range = 16.0
+		spot.spot_angle = 28.0
+		spot.light_energy = 2.6
+		spot.light_color = Color(1.0, 0.96, 0.9)
+		spot.shadow_enabled = k == 0
 
 
 func _on_garage_slot_selected(slot_idx: int) -> void:
 	var idx := clampi(slot_idx, 0, 1)
-	for i in range(racers.size()):
-		racers[i].visible = (i == idx)
-	racers[idx].reset_to_transform(Transform3D(Basis.IDENTITY, Vector3(0.0, 0.65, -7.2)))
+	for i in range(all_cars.size()):
+		all_cars[i].visible = (i == idx)
+	all_cars[idx].process_mode = Node.PROCESS_MODE_INHERIT
+	all_cars[idx].reset_to_transform(Transform3D(Basis.IDENTITY, Vector3(0.0, 0.65, -7.2)))
 	_apply_appearance_to_racer(idx)
-	cam.garage_target = racers[idx]
+	cam.garage_target = all_cars[idx]
 	cam.mode = GameCamera.CamMode.GARAGE
 	hud.show_garage(idx, racer_appearances[idx])
 
@@ -302,6 +600,7 @@ func _on_garage_appearance_changed(slot_idx: int, appearance: Dictionary) -> voi
 	var idx := clampi(slot_idx, 0, 1)
 	racer_appearances[idx] = appearance.duplicate()
 	_apply_appearance_to_racer(idx)
+	_save_garage()
 
 
 func _on_player_count_changed(count: int) -> void:
@@ -310,16 +609,19 @@ func _on_player_count_changed(count: int) -> void:
 
 
 func _get_local_car() -> CarController:
-	if net != null and net.is_online and net.my_slot_index >= 0 and net.my_slot_index < racers.size():
-		return racers[net.my_slot_index]
+	if net != null and net.is_online and net.my_slot_index >= 0 and net.my_slot_index < all_cars.size():
+		return all_cars[net.my_slot_index]
 	return car_p1
 
 
 func _configure_roster() -> void:
+	driving_mode = false
+	_reset_driving_flags()
 	if net != null and net.is_online:
-		var my_idx := clampi(net.my_slot_index, 0, racers.size() - 1)
-		for i in range(racers.size()):
-			var c := racers[i]
+		var my_idx := clampi(net.my_slot_index, 0, all_cars.size() - 1)
+		var active_on: Array[CarController] = []
+		for i in range(all_cars.size()):
+			var c := all_cars[i]
 			var s: Dictionary = net.room_slots[i] if i < net.room_slots.size() else {}
 			c.player_name = str(s.get("name", "Piloto %d" % (i + 1)))
 			var app_dict: Variant = s.get("appearance", {})
@@ -331,22 +633,32 @@ func _configure_roster() -> void:
 			if i == my_idx:
 				c.control_type = CarController.ControlType.PLAYER_1
 				c.solo_player_all_keys = true
-			elif peer_id == 0 and net.is_host:
-				c.control_type = CarController.ControlType.BOT
-			else:
+				active_on.append(c)
+			elif peer_id != 0:
 				c.control_type = CarController.ControlType.REMOTE
+				active_on.append(c)
+			else:
+				c.control_type = CarController.ControlType.BOT # puesto vacío: sin carro
 
-		var my_car := racers[my_idx]
+		_set_active_cars(active_on)
+		var my_car := all_cars[my_idx]
+		for i in range(all_cars.size()):
+			all_cars[i].set_engine_audio(i == my_idx)
 		cam.race_target = my_car
 		cam.race_targets = [my_car]
+		_apply_bot_difficulty()
 		return
 
-	var names_1p := ["Jugador 1", "Bot Azul", "Bot Amarillo", "Bot Morado"]
-	var names_2p := ["Jugador 1", "Jugador 2", "Bot Amarillo", "Bot Morado"]
+	var names_1p := ["Jugador 1"]
+	var names_2p := ["Jugador 1", "Jugador 2"]
+	for k in range(1, all_cars.size()):
+		names_1p.append("Piloto %d" % (k + 1))
+		if k >= 2:
+			names_2p.append("Piloto %d" % (k + 1))
 
 	var human_targets: Array[CarController] = []
-	for i in range(racers.size()):
-		var c := racers[i]
+	for i in range(all_cars.size()):
+		var c := all_cars[i]
 		if i == 0:
 			c.control_type = CarController.ControlType.PLAYER_1
 			c.solo_player_all_keys = (human_player_count == 1)
@@ -360,11 +672,97 @@ func _configure_roster() -> void:
 			c.control_type = CarController.ControlType.BOT
 			c.player_name = names_1p[i] if human_player_count == 1 else names_2p[i]
 
+	_set_active_cars(human_targets)
+	for c in racers:
+		c.set_engine_audio(c.is_human())
 	cam.race_target = car_p1
 	cam.race_targets = human_targets
+	_apply_bot_difficulty()
+
+
+# Sin bots: solo los carros de jugadores están en juego; los demás se apagan y se esconden.
+func _set_active_cars(active: Array[CarController]) -> void:
+	racers.clear()
+	for c in all_cars:
+		var on := active.has(c)
+		c.visible = on
+		c.process_mode = Node.PROCESS_MODE_INHERIT if on else Node.PROCESS_MODE_DISABLED
+		if on:
+			racers.append(c)
+		else:
+			c.global_position = Vector3(0.0, -900.0 - 10.0 * float(all_cars.find(c)), 0.0)
+			c.set_engine_audio(false)
+	for c in all_cars:
+		c.rival_cars = racers
 
 
 func _physics_process(delta: float) -> void:
+	if state == GameState.RACE:
+		# Lógica de carrera en el tick de física: tiempos y récords no dependen de los FPS.
+		race_elapsed += delta
+		_update_race_progress()
+		if ghost:
+			ghost.step(delta, _get_local_car())
+		if race_finish_grace > 0.0:
+			race_finish_grace -= delta
+			if race_finish_grace <= 0.0:
+				_conclude_race_round()
+	_net_physics_sync(delta)
+
+
+func _update_race_progress() -> void:
+	for c in racers:
+		if c.has_fallen:
+			continue
+		# Pieza segura para reaparecer (búsqueda acotada alrededor de la última).
+		if not c.has_finished and c.is_on_floor():
+			var p_idx := track_manager.get_nearest_piece_index_near(c.global_position, c.safe_piece_idx, 0, 2)
+			if p_idx > c.safe_piece_idx:
+				c.safe_piece_idx = p_idx
+		if not c.has_finished:
+			var wp := track_manager.get_progress_index(c.global_position, c.track_wp_idx)
+			# Evita saltos grandes hacia atrás por tramos que se cruzan en altura.
+			if wp >= c.track_wp_idx - 8:
+				c.track_wp_idx = wp
+			c.track_progress = track_manager.get_progress_ratio_for_index(c.track_wp_idx)
+
+	# "Rubber band": los bots aceleran un poco si van muy atrás del jugador y aflojan si van muy adelante.
+	var best_human_wp := -1
+	for c in racers:
+		if c.is_human() and not c.has_finished:
+			best_human_wp = maxi(best_human_wp, c.lap * track_manager.all_world_waypoints.size() + c.track_wp_idx)
+	var rubber_k: float = BOT_RUBBER.get(bot_difficulty, 0.8)
+	for c in racers:
+		if c.control_type != CarController.ControlType.BOT:
+			continue
+		var target := 1.0
+		if best_human_wp >= 0:
+			var gap := float(best_human_wp - (c.lap * track_manager.all_world_waypoints.size() + c.track_wp_idx))
+			target = 1.0 + clampf(gap * 0.003, -0.08, 0.06) * rubber_k
+		c.ai_rubber = lerpf(c.ai_rubber, target, 0.02)
+
+	# Posición en vivo: primero los que ya cruzaron la meta, luego por avance en la pista.
+	var order := racers.duplicate()
+	order.sort_custom(func(a: CarController, b: CarController) -> bool:
+		var fa := round_finish_order.find(a)
+		var fb := round_finish_order.find(b)
+		if fa >= 0 or fb >= 0:
+			if fa < 0:
+				return false
+			if fb < 0:
+				return true
+			return fa < fb
+		if a.lap != b.lap:
+			return a.lap > b.lap
+		if a.track_wp_idx != b.track_wp_idx:
+			return a.track_wp_idx > b.track_wp_idx
+		return a.safe_piece_idx > b.safe_piece_idx
+	)
+	for i in range(order.size()):
+		(order[i] as CarController).race_position = i + 1
+
+
+func _net_physics_sync(delta: float) -> void:
 	if net == null or not net.is_online:
 		return
 	if state != GameState.RACE and state != GameState.PARKING_ACTIVE and state != GameState.COLLAPSE_ACTIVE:
@@ -374,15 +772,10 @@ func _physics_process(delta: float) -> void:
 		return
 	_net_sync_accum = 0.0
 
-	var my_idx := clampi(net.my_slot_index, 0, racers.size() - 1)
-	var my_car := racers[my_idx]
+	var my_idx := clampi(net.my_slot_index, 0, all_cars.size() - 1)
+	var my_car := all_cars[my_idx]
 	net.broadcast_car_state(my_idx, my_car.global_position, my_car.rotation.y, my_car.velocity, my_car._steer_input, my_car.is_drifting, my_car.boost_timer > 0.0)
 
-	if net.is_host:
-		for i in range(racers.size()):
-			var c := racers[i]
-			if c.control_type == CarController.ControlType.BOT:
-				net.broadcast_car_state(i, c.global_position, c.rotation.y, c.velocity, c._steer_input, c.is_drifting, c.boost_timer > 0.0)
 
 
 func _on_host_room_pressed(p_name: String, port: int) -> void:
@@ -395,11 +788,17 @@ func _on_join_room_pressed(ip: String, p_name: String, port: int) -> void:
 
 func _on_leave_room_pressed() -> void:
 	net.leave_room()
+	# Online la sala reemplaza tu diseño por el que tenía tu puesto: volvemos al guardado
+	_load_garage()
+	for i in range(2):
+		_apply_appearance_to_racer(i)
 	_configure_roster()
 
 
 func _on_net_room_state_changed(slots: Array[Dictionary], cfg: Dictionary, is_host_flag: bool) -> void:
 	hud.update_room_state(slots, cfg, is_host_flag)
+	if is_instance_valid(start_menu):
+		start_menu.update_room(slots, cfg, net.is_online, is_host_flag, net.my_slot_index)
 	var room_season: String = str(cfg.get("season", active_season))
 	if room_season != active_season:
 		_apply_season_theme(room_season)
@@ -407,6 +806,9 @@ func _on_net_room_state_changed(slots: Array[Dictionary], cfg: Dictionary, is_ho
 
 func _on_net_connection_status_changed(status_text: String, connected: bool, is_host_flag: bool) -> void:
 	hud.update_room_status(status_text, connected, is_host_flag)
+	if is_instance_valid(start_menu):
+		start_menu.update_room(net.room_slots, net.room_config, connected, is_host_flag, net.my_slot_index)
+		start_menu.show_connection_status(status_text, connected)
 	if not connected and state != GameState.MENU and state != GameState.GARAGE:
 		_return_to_menu()
 
@@ -416,33 +818,40 @@ func _on_net_match_start_requested(cfg: Dictionary) -> void:
 
 
 func _on_net_car_state_received(slot_idx: int, pos: Vector3, rot_y: float, vel: Vector3, steer: float, drifting: bool, boosting: bool) -> void:
-	if slot_idx < 0 or slot_idx >= racers.size():
+	if slot_idx < 0 or slot_idx >= all_cars.size():
 		return
-	var c := racers[slot_idx]
+	var c := all_cars[slot_idx]
 	if c.control_type == CarController.ControlType.REMOTE:
 		c.apply_remote_state(pos, rot_y, vel, steer, drifting, boosting)
 
 
-func _on_net_powerup_used(slot_idx: int, item_id: String) -> void:
-	if slot_idx < 0 or slot_idx >= racers.size():
+func _is_net_client() -> bool:
+	return net != null and net.is_online and not net.is_host
+
+
+func _is_net_host() -> bool:
+	return net != null and net.is_online and net.is_host
+
+
+func _on_net_race_event(kind: String, slot_idx: int, value: float) -> void:
+	if slot_idx >= all_cars.size():
 		return
-	var c := racers[slot_idx]
-	if c.control_type != CarController.ControlType.REMOTE:
-		return
-	match item_id:
-		"shield":
-			c.shield_timer = 5.0
-		"shockwave":
-			c._spawn_shockwave_ring()
-			sfx.play("shockwave")
-			var local_car := _get_local_car()
-			var diff := local_car.global_position - c.global_position
-			diff.y = 0.0
-			var dist := diff.length()
-			if dist < 9.5 and not local_car.has_fallen:
-				var dir := diff.normalized() if dist > 0.05 else Vector3.RIGHT
-				var strength := lerpf(24.0, 12.0, dist / 9.5)
-				local_car.apply_knockback(dir * strength + Vector3(0.0, 5.5, 0.0))
+	var c: CarController = all_cars[slot_idx] if slot_idx >= 0 else null
+	_applying_net_event = true
+	match kind:
+		"finish":
+			if c and not round_finish_order.has(c):
+				c.has_finished = true
+				_on_car_finished(c)
+		"fell":
+			if c and c.control_type == CarController.ControlType.REMOTE and not c.has_fallen:
+				c.has_fallen = true
+				c.visible = false
+				c.collision_layer = 0
+				_on_car_fell_off(c)
+		"round_over":
+			_conclude_race_round()
+	_applying_net_event = false
 
 
 func _on_net_build_piece_committed(piece_id: String) -> void:
@@ -455,7 +864,20 @@ func _on_net_build_piece_committed(piece_id: String) -> void:
 		_start_race_countdown()
 
 
+func _apply_bot_difficulty() -> void:
+	var skills: Array = BOT_SKILLS.get(bot_difficulty, BOT_SKILLS["normal"])
+	var k := 0
+	for c in racers:
+		c.ai_rubber = 1.0
+		if c.control_type == CarController.ControlType.BOT:
+			c.ai_skill = skills[mini(k, skills.size() - 1)]
+			k += 1
+
+
 func _launch_mode_from_config(cfg: Dictionary) -> void:
+	if is_instance_valid(start_menu):
+		start_menu.hide_all()
+	bot_difficulty = str(cfg.get("difficulty", bot_difficulty))
 	var sea: String = str(cfg.get("season", active_season))
 	_apply_season_theme(sea)
 	var mode_id: String = str(cfg.get("mode", "random_circuit"))
@@ -473,6 +895,7 @@ func _launch_mode_from_config(cfg: Dictionary) -> void:
 			_start_quick_race_mode()
 		"parking_chaos":
 			cup_active = false
+			parking_count = int(cfg.get("park_count", parking_count))
 			_start_parking_chaos_mode(true)
 		"gta_parkour":
 			cup_active = false
@@ -515,7 +938,7 @@ func _apply_season_theme(season_id: String) -> void:
 			rock_c = Color("#7f6148")
 			grass_c = Color("#5cd63c")
 			foliage_c = Color("#38a828")
-			ocean_c = Color("#2e9c4a")
+			ocean_c = Color("#1d8fb0")
 			cloud_c = Color("#ffffff")
 			cloud_em = Color("#e8ffe8")
 			show_balloons = true
@@ -523,16 +946,16 @@ func _apply_season_theme(season_id: String) -> void:
 			rock_c = Color("#64748b")
 			grass_c = Color("#f1f5f9")
 			foliage_c = Color("#dbeafe")
-			ocean_c = Color("#cbd5e1")
+			ocean_c = Color("#5b9bc4")
 			ocean_em = Color("#e0f2fe")
-			ocean_em_e = 0.14
+			ocean_em_e = 0.06
 			cloud_c = Color("#f8fafc")
 			cloud_em = Color("#e0f2fe")
 		"forestal":
 			rock_c = Color("#5c4738")
 			grass_c = Color("#3b7a38")
 			foliage_c = Color("#255c2e")
-			ocean_c = Color("#1e462a")
+			ocean_c = Color("#1f6f8b")
 			cloud_c = Color("#e2f0e0")
 			cloud_em = Color("#c2dec0")
 		"lava":
@@ -576,9 +999,9 @@ func _apply_season_theme(season_id: String) -> void:
 			rock_c = Color("#b45309")
 			grass_c = Color("#e8a85c")
 			foliage_c = Color("#589c32")
-			ocean_c = Color("#f09866")
+			ocean_c = Color("#1aa3b8")
 			ocean_em = Color("#ff8a5b")
-			ocean_em_e = 0.28
+			ocean_em_e = 0.05
 			cloud_c = Color("#ffd4b8")
 			cloud_em = Color("#ff7e6b")
 		"espacio":
@@ -636,63 +1059,66 @@ func _reset_scores() -> void:
 
 
 func _process(delta: float) -> void:
+	if state == GameState.GARAGE and is_instance_valid(cam.garage_target):
+		# El carro gira despacio sobre la plataforma del taller (la cámara queda fija)
+		_garage_spin = wrapf(_garage_spin + delta * 0.45, 0.0, TAU)
+		cam.garage_target._visual_root.rotation.y = _garage_spin + 0.6
 	if state == GameState.MENU and weather:
 		weather.update_weather(delta, Vector3(0.0, 2.0, -8.0), [], null, false)
+	if state in [GameState.RACE, GameState.PARKING_ACTIVE, GameState.COUNTDOWN] and is_instance_valid(_scenic_ocean_mesh) and is_instance_valid(_get_local_car()):
+		var lc := _get_local_car().global_position
+		# El agua sigue al carro; la textura de olas se queda fija en el mundo y se mueve sola
+		_scenic_ocean_mesh.global_position = Vector3(snappedf(lc.x, 64.0), _ocean_y, snappedf(lc.z, 64.0))
+		if _underwater and _bubbles:
+			_bubbles.global_position = lc + Vector3(0.0, 4.0, 0.0)
+			# El clima del mundo vuelve a animar luz y niebla: bajo el agua se mantiene azul oscuro
+			if is_instance_valid(weather._world_env) and weather._world_env.environment.fog_light_color != Color("#06364d"):
+				_set_underwater_fog(weather._world_env.environment)
+		if _scenic_ocean_mat:
+			_scenic_ocean_mat.uv1_offset += Vector3(delta * 0.004, delta * 0.0025, 0.0)
 	if state == GameState.RACE:
-		race_elapsed += delta
-		# Track each car's latest safe piece on the road for instant checkpoint respawn
-		for c in racers:
-			if not c.has_fallen and not c.has_finished and c.is_on_floor():
-				var p_idx := track_manager.get_nearest_piece_index(c.global_position)
-				if p_idx > c.safe_piece_idx and p_idx <= c.safe_piece_idx + 2:
-					c.safe_piece_idx = p_idx
-
 		var local_car := _get_local_car()
-		if is_instance_valid(_scenic_ocean_mesh):
-			_scenic_ocean_mesh.global_position = Vector3(local_car.global_position.x, -48.0, local_car.global_position.z)
 		if is_instance_valid(_space_decor_root) and _space_decor_root.visible:
 			_space_decor_root.global_position = Vector3(local_car.global_position.x * 0.88, 0.0, local_car.global_position.z * 0.88)
 		if weather:
-			weather.update_weather(delta, local_car.global_position, racers, track_manager, active_mode != GameMode.BUILD_RACE and active_mode != GameMode.GTA_PARKOUR)
-		if ghost:
-			ghost.step(delta, local_car)
-		var progress := track_manager.get_progress_ratio(local_car.global_position)
+			weather.update_weather(delta, local_car.global_position, racers, track_manager, active_mode != GameMode.BUILD_RACE and active_mode != GameMode.GTA_PARKOUR and not driving_mode)
+		var progress := local_car.track_progress
 		if active_mode == GameMode.GTA_PARKOUR:
-			hud.update_parkour_stats(maxi(0, local_car.last_checkpoint_idx), parkour_total_checkpoints, local_car.parkour_falls, race_elapsed, progress)
+			# Barra de metros subidos (Edu): altura actual del carro contra la cima
+			var top_y := maxf(1.0, track_manager.climb_top_y)
+			if track_manager.climb_top_y <= 1.0:
+				top_y = 0.0
+			if top_y > 0.0:
+				var cur_m := clampf(local_car.global_position.y, 0.0, top_y)
+				_parkour_best_m = maxf(_parkour_best_m, cur_m)
+				hud.update_parkour_stats(maxi(0, local_car.last_checkpoint_idx), parkour_total_checkpoints, local_car.parkour_falls, race_elapsed, cur_m / top_y, cur_m, top_y, _parkour_best_m)
+			else:
+				hud.update_parkour_stats(maxi(0, local_car.last_checkpoint_idx), parkour_total_checkpoints, local_car.parkour_falls, race_elapsed, progress)
+		elif driving_mode:
+			var lap_txt := "VUELTA %d / %d" % [mini(local_car.lap + 1, local_car.laps_total), local_car.laps_total] if local_car.lap_race else weather.get_season_badge_text()
+			var info_txt := "CAJA %s" % ("MANUAL" if local_car.manual_gearbox else "AUTO")
+			var lap_time := race_elapsed - _lap_start_time
+			hud.update_driving_stats(lap_txt, info_txt, "VUELTA: %.1fs%s" % [lap_time, ("  ·  MEJOR: %.2fs" % _best_lap_time) if _best_lap_time > 0.0 else ""], race_elapsed, progress)
 		else:
 			hud.update_top_stats(current_round, active_max_rounds, endless_mode, track_manager.get_track_piece_count(), _get_lead_score(), race_elapsed, progress)
-		hud.update_telemetry(local_car.current_speed_kmh, local_car.boost_timer > 0.0, local_car.is_drifting, local_car.drift_charge >= 0.55, local_car.is_on_ice)
-		var is_local_2p := (human_player_count == 2 and (net == null or not net.is_online))
-		hud.update_item_hud(local_car.held_item, racers[1].held_item, is_local_2p)
-
-		if race_finish_grace > 0.0:
-			race_finish_grace -= delta
-			if race_finish_grace <= 0.0:
-				_conclude_race_round()
+		hud.update_telemetry(local_car.current_speed_kmh, local_car.boost_timer > 0.0, local_car.is_drifting, local_car.drift_charge >= 0.55, local_car.is_on_ice, local_car.gear, local_car.manual_gearbox, local_car.drift_charge / 1.2)
+		if active_mode == GameMode.GTA_PARKOUR:
+			hud.update_live_position(0, 0)
+		else:
+			hud.update_live_position(local_car.race_position, racers.size())
 
 		if Input.is_action_just_pressed("restart_round"):
-			if active_mode == GameMode.GTA_PARKOUR:
-				local_car.parkour_falls += 1
-				local_car.safe_piece_idx = local_car.last_checkpoint_piece_idx
-				var wp_cp := track_manager.get_waypoint_index_for_piece(local_car.last_checkpoint_piece_idx)
-				local_car.respawn_on_track(local_car.last_checkpoint_transform, wp_cp)
-				local_car.controls_enabled = true
-				cam.snap_to_target(local_car.global_position)
-				if local_car.has_checkpoint:
-					hud.show_toast("🚩 Reapareciendo en Checkpoint %d / %d" % [local_car.last_checkpoint_idx, parkour_total_checkpoints], Color("#38bdf8"))
-				else:
-					hud.show_toast("🚩 Reapareciendo en la salida", Color("#38bdf8"))
-			else:
-				var t := track_manager.get_piece_respawn_transform(local_car.safe_piece_idx, 0.0)
-				local_car.respawn_on_track(t, track_manager.get_waypoint_index_for_piece(local_car.safe_piece_idx))
-				local_car.controls_enabled = true
-				cam.snap_to_target(local_car.global_position)
+			_respawn_local_car()
 
 	elif state == GameState.PARKING_ACTIVE:
 		parking_time_left = maxf(0.0, parking_time_left - delta)
 		var claimed := parking_arena.get_claimed_count() if is_instance_valid(parking_arena) else 0
 		var total_spots := parking_arena.spots.size() if is_instance_valid(parking_arena) else 8
-		hud.update_parking_stats(claimed, total_spots, _get_lead_score(), parking_time_left)
+		if is_instance_valid(parking_arena) and parking_arena.own_spots:
+			# En "Mi puesto" el contador muestra la serie propia del jugador
+			claimed = parking_arena.get_done_count(_get_local_car())
+			total_spots = parking_arena.spots_per_player
+		hud.update_parking_stats(claimed, total_spots, _get_lead_score(), parking_time_left, is_instance_valid(parking_arena) and parking_arena.own_spots)
 
 		var local_car := _get_local_car()
 		var is_local_2p := (human_player_count == 2 and (net == null or not net.is_online))
@@ -700,15 +1126,12 @@ func _process(delta: float) -> void:
 		if is_instance_valid(parking_arena):
 			human_spot = parking_arena.get_active_parking_spot_for(local_car)
 			if human_spot == null and is_local_2p:
-				human_spot = parking_arena.get_active_parking_spot_for(racers[1])
+				human_spot = parking_arena.get_active_parking_spot_for(all_cars[1])
 		hud.update_parking_lock(human_spot)
-		hud.update_telemetry(local_car.current_speed_kmh, local_car.boost_timer > 0.0, local_car.is_drifting, local_car.drift_charge >= 0.55, local_car.is_on_ice)
-		hud.update_item_hud(local_car.held_item, racers[1].held_item, is_local_2p)
+		hud.update_telemetry(local_car.current_speed_kmh, local_car.boost_timer > 0.0, local_car.is_drifting, local_car.drift_charge >= 0.55, local_car.is_on_ice, local_car.gear, local_car.manual_gearbox, local_car.drift_charge / 1.2)
 
-		if Input.is_action_just_pressed("restart_round") and is_instance_valid(parking_arena):
-			var sp_idx := clampi(racers.find(local_car), 0, 3)
-			local_car.reset_to_transform(parking_arena.get_spawn_transforms()[sp_idx])
-			local_car.controls_enabled = true
+		if Input.is_action_just_pressed("restart_round"):
+			_respawn_local_car()
 
 		if parking_time_left <= 0.0:
 			_finish_parking_competition()
@@ -726,11 +1149,97 @@ func _process(delta: float) -> void:
 		if weather:
 			weather.update_weather(delta, local_car.global_position, racers, null, false)
 		hud.update_collapse_stats(alive_cnt, tiles_left, _get_lead_score(), collapse_elapsed)
-		hud.update_telemetry(local_car.current_speed_kmh, local_car.boost_timer > 0.0, local_car.is_drifting, local_car.drift_charge >= 0.55, local_car.is_on_ice)
+		hud.update_telemetry(local_car.current_speed_kmh, local_car.boost_timer > 0.0, local_car.is_drifting, local_car.drift_charge >= 0.55, local_car.is_on_ice, local_car.gear, local_car.manual_gearbox, local_car.drift_charge / 1.2)
+
+
+func _respawn_local_car() -> void:
+	# [R] o "Reaparecer" en el menú de pausa.
+	var local_car := _get_local_car()
+	if state == GameState.RACE:
+		if active_mode == GameMode.GTA_PARKOUR:
+			local_car.parkour_falls += 1
+			local_car.safe_piece_idx = local_car.last_checkpoint_piece_idx
+			var wp_cp := track_manager.get_waypoint_index_for_piece(local_car.last_checkpoint_piece_idx)
+			local_car.respawn_on_track(local_car.last_checkpoint_transform, wp_cp)
+			if local_car.has_checkpoint:
+				hud.show_toast("🚩 Reapareciendo en Checkpoint %d / %d" % [local_car.last_checkpoint_idx, parkour_total_checkpoints], Color("#38bdf8"))
+			else:
+				hud.show_toast("🚩 Reapareciendo en la salida", Color("#38bdf8"))
+		else:
+			var t := track_manager.get_piece_respawn_transform(local_car.safe_piece_idx, 0.0)
+			local_car.respawn_on_track(t, track_manager.get_waypoint_index_for_piece(local_car.safe_piece_idx))
+	elif state == GameState.PARKING_ACTIVE and is_instance_valid(parking_arena):
+		local_car.reset_to_transform(parking_arena.get_fall_respawn(local_car))
+	else:
+		return
+	local_car.controls_enabled = true
+	cam.snap_to_target(local_car.global_position)
+
+
+# =========================================================================
+# PAUSA
+# =========================================================================
+
+func _is_gameplay_state() -> bool:
+	return state in [GameState.BUILD, GameState.BOT_BUILD, GameState.COUNTDOWN, GameState.RACE, GameState.PARKING_ACTIVE, GameState.COLLAPSE_ACTIVE]
+
+
+func _on_escape_pressed() -> void:
+	if is_instance_valid(settings_panel) and settings_panel.is_open:
+		settings_panel.close()
+		return
+	if _is_gameplay_state():
+		_open_pause()
+	else:
+		_leave_to_menu()
+
+
+func _open_pause() -> void:
+	if pause_menu.is_open:
+		return
+	var online := net != null and net.is_online
+	var can_respawn := state == GameState.RACE or state == GameState.PARKING_ACTIVE
+	pause_menu.open(online, can_respawn)
+	if online:
+		# No se puede pausar a los demás: solo bloqueamos los controles locales.
+		_get_local_car().controls_enabled = false
+	else:
+		get_tree().paused = true
+
+
+func _close_pause() -> void:
+	if not pause_menu.is_open:
+		return
+	pause_menu.close()
+	get_tree().paused = false
+	if state == GameState.RACE or state == GameState.PARKING_ACTIVE or state == GameState.COLLAPSE_ACTIVE:
+		var local_car := _get_local_car()
+		if not local_car.has_finished and not local_car.has_fallen:
+			local_car.controls_enabled = true
+
+
+func _on_pause_respawn() -> void:
+	_close_pause()
+	_respawn_local_car()
+
+
+func _leave_to_menu() -> void:
+	if state == GameState.MENU and _classic_menu:
+		_classic_menu = false
+	elif state == GameState.MENU and is_instance_valid(start_menu) and start_menu.visible:
+		return
+	_menu_return_lobby = false if state == GameState.MENU else _menu_return_lobby
+	pause_menu.close()
+	get_tree().paused = false
+	if net != null and net.is_online:
+		net.leave_room()
+	_return_to_menu()
 
 
 func _return_to_menu() -> void:
 	state = GameState.MENU
+	driving_mode = false
+	_reset_driving_flags()
 	cup_active = false
 	if weather:
 		weather.stop_and_reset()
@@ -744,6 +1253,18 @@ func _return_to_menu() -> void:
 	_place_racers_on_grid(track_manager.get_spawn_transforms())
 	cam.mode = GameCamera.CamMode.TITLE
 	hud.show_title_screen()
+	if is_instance_valid(start_menu):
+		if _classic_menu:
+			start_menu.hide_all()
+		else:
+			hud._title_overlay.visible = false
+			if _garage_from_lobby or (_menu_return_lobby and net.is_online):
+				start_menu.show_lobby()
+			elif _menu_return_lobby:
+				start_menu.show_lobby()
+			else:
+				start_menu.show_home()
+		_garage_from_lobby = false
 
 
 # =========================================================================
@@ -785,6 +1306,11 @@ func _advance_cup_act() -> void:
 
 
 func _start_random_circuit_mode(cfg: Dictionary = {}) -> void:
+	var style_req: String = str(cfg.get("style", ""))
+	if style_req == "circuit" or style_req == "sprint":
+		_start_driving_race(cfg)
+		return
+	driving_mode = false
 	active_mode = GameMode.RANDOM_CIRCUIT
 	_show_garage_turntable(false)
 	_configure_roster()
@@ -806,6 +1332,162 @@ func _start_random_circuit_mode(cfg: Dictionary = {}) -> void:
 	current_random_seed = track_manager.generate_random_circuit(length_val, style_val, seed_val, active_season)
 	hud.show_toast("🏁 PISTA %d / %d · %s · %d tramos" % [current_round, active_max_rounds, weather.get_season_badge_text(), track_manager.get_track_piece_count()], weather.get_season_accent_color())
 	_start_race_countdown()
+
+
+func _start_driving_race(cfg: Dictionary) -> void:
+	# CARRERAS: pistas de curvas sin obstáculos, circuito con vueltas o tramo A → B,
+	# caja automática o manual.
+	active_mode = GameMode.RANDOM_CIRCUIT
+	_show_garage_turntable(false)
+	_configure_roster() # (reinicia driving_mode; se activa justo después)
+	driving_mode = true
+	_reset_scores()
+	_clear_parking_arena()
+	_clear_collapse_arena()
+	current_round = 1
+	endless_mode = false
+	active_max_rounds = 1
+	# El mundo sale al azar con la semilla (la misma semilla repite pista y mundo)
+	var seed_in := int(cfg.get("seed", 0))
+	if seed_in == 0:
+		seed_in = randi_range(1000, 99999)
+	var sea: String = str(cfg["force_season"]) if cfg.has("force_season") else WeatherDirector.VALID_THEMES[seed_in % WeatherDirector.VALID_THEMES.size()]
+	_apply_season_theme(sea)
+	var layout: String = "circuit" if str(cfg.get("style", "circuit")) == "circuit" else "sprint"
+	var length_val := int(cfg.get("length", 24))
+	var laps := clampi(int(cfg.get("tracks", 3)), 1, 9) if layout == "circuit" else 1
+	var manual := str(cfg.get("gearbox", "auto")) == "manual"
+	driving_cfg = {"layout": layout, "length": length_val, "laps": laps, "gearbox": "manual" if manual else "auto"}
+	current_random_seed = track_manager.generate_driving_track(layout, length_val, seed_in, active_season)
+	var wphys := _world_physics(sea)
+	RaceTrackBuilder.wind_mult = float(wphys["wind"])
+	for c in racers:
+		c.lap_race = (layout == "circuit")
+		c.laps_total = laps
+		c.lap = 0
+		# Aceleración más progresiva: aquí gana quien maneja mejor, no quien acelera más.
+		c.accel_scale = 0.55
+		c.speed_scale = 1.15 # más velocidad punta: las L y los saltos se sienten
+		c.drift_grip = 1.6 # derrapes más largos (desliza más)
+		c.manual_gearbox = manual and c.is_human()
+		# Física propia del mundo (hielo resbala, bajo el agua y en el espacio se vuela distinto…)
+		c.track_grip = float(wphys["grip"])
+		c.gravity = float(wphys["grav"])
+		c.speed_scale *= float(wphys["speed"])
+	_apply_underwater(sea == "agua")
+	var lay_txt := "CIRCUITO · %d VUELTA(S)" % laps if layout == "circuit" else weather.get_season_badge_text()
+	hud.show_toast("🏁 %s · %s · Caja %s · Semilla #%d" % [lay_txt, wphys["note"], "MANUAL (E/Q)" if manual else "AUTOMÁTICA", current_random_seed], weather.get_season_accent_color())
+	_start_race_countdown()
+
+
+func _world_physics(sea: String) -> Dictionary:
+	# Cada mundo de la Carrera cambia cómo se maneja la pista
+	match sea:
+		"hielo":
+			return {"grip": 0.42, "grav": 30.0, "speed": 1.0, "wind": 1.0, "note": "Pista congelada: resbala"}
+		"nieve":
+			return {"grip": 0.66, "grav": 30.0, "speed": 0.97, "wind": 1.0, "note": "Nieve compacta: poco agarre"}
+		"desierto":
+			return {"grip": 0.85, "grav": 30.0, "speed": 1.0, "wind": 1.15, "note": "Arena en el asfalto"}
+		"agua":
+			return {"grip": 0.9, "grav": 23.0, "speed": 0.93, "wind": 0.8, "note": "Bajo el mar: saltos más flotantes"}
+		"espacio":
+			return {"grip": 1.0, "grav": 21.0, "speed": 1.0, "wind": 0.0, "note": "Baja gravedad"}
+		"cielo":
+			return {"grip": 1.0, "grav": 30.0, "speed": 1.0, "wind": 1.35, "note": "Viento fuerte en los saltos"}
+		"futurista":
+			return {"grip": 1.05, "grav": 30.0, "speed": 1.1, "wind": 1.0, "note": "Más velocidad"}
+		"lava":
+			return {"grip": 0.95, "grav": 30.0, "speed": 1.0, "wind": 1.0, "note": "Lava abajo: no te caigas"}
+	return {"grip": 1.0, "grav": 30.0, "speed": 1.0, "wind": 1.0, "note": "Asfalto normal"}
+
+
+var _underwater: bool = false
+var _bubbles: CPUParticles3D = null
+
+
+func _set_underwater_fog(env: Environment) -> void:
+	env.fog_enabled = true
+	env.fog_density = 0.024
+	env.fog_light_color = Color("#06364d")
+	env.fog_light_energy = 1.0
+	env.fog_sun_scatter = 0.0
+	env.fog_aerial_perspective = 0.0
+	env.fog_sky_affect = 1.0
+	if is_instance_valid(weather._sun_light):
+		weather._sun_light.light_energy = 0.55
+		weather._sun_light.light_color = Color("#9fe7ff")
+
+
+func _apply_underwater(on: bool) -> void:
+	# Acuático: la pista corre bajo el mar (superficie arriba, niebla azul y burbujas)
+	_underwater = on
+	if _scenic_ocean_mat:
+		_scenic_ocean_mat.cull_mode = BaseMaterial3D.CULL_DISABLED if on else BaseMaterial3D.CULL_BACK
+	var env: Environment = weather._world_env.environment if weather and is_instance_valid(weather._world_env) else null
+	if env:
+		if on:
+			if not has_meta("fog_saved"):
+				set_meta("fog_saved", [env.fog_enabled, env.fog_density, env.fog_light_color, env.fog_light_energy, env.fog_sun_scatter, env.fog_aerial_perspective, env.fog_sky_affect])
+			_set_underwater_fog(env)
+			# El cambio de mundo anima la niebla ~1.6 s: volver a ponerla al terminar
+			get_tree().create_timer(1.8).timeout.connect(func():
+				if _underwater:
+					_set_underwater_fog(env))
+		elif has_meta("fog_saved"):
+			var fs: Array = get_meta("fog_saved")
+			env.fog_enabled = fs[0]
+			env.fog_density = fs[1]
+			env.fog_light_color = fs[2]
+			env.fog_light_energy = fs[3]
+			env.fog_sun_scatter = fs[4]
+			env.fog_aerial_perspective = fs[5]
+			env.fog_sky_affect = fs[6]
+			weather.set_season(weather.current_season, true) # luz del sol normal otra vez
+			remove_meta("fog_saved")
+	if on and _bubbles == null:
+		_bubbles = CPUParticles3D.new()
+		_bubbles.amount = 120
+		_bubbles.lifetime = 4.0
+		_bubbles.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+		_bubbles.emission_box_extents = Vector3(30.0, 8.0, 30.0)
+		_bubbles.direction = Vector3.UP
+		_bubbles.spread = 10.0
+		_bubbles.gravity = Vector3(0.0, 1.5, 0.0)
+		_bubbles.initial_velocity_min = 1.0
+		_bubbles.initial_velocity_max = 2.5
+		var bm := SphereMesh.new()
+		bm.radius = 0.12
+		bm.height = 0.24
+		bm.radial_segments = 8
+		bm.rings = 4
+		var bmat := StandardMaterial3D.new()
+		bmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		bmat.albedo_color = Color(0.8, 0.95, 1.0, 0.45)
+		bmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		bm.material = bmat
+		_bubbles.mesh = bm
+		add_child(_bubbles)
+	if _bubbles:
+		_bubbles.emitting = on
+		_bubbles.visible = on
+	_refresh_scenic_island_clearance()
+
+
+func _reset_driving_flags() -> void:
+	if _underwater:
+		_apply_underwater(false)
+	RaceTrackBuilder.wind_mult = 1.0
+	for c in racers:
+		c.lap_race = false
+		c.laps_total = 1
+		c.accel_scale = 1.0
+		c.speed_scale = 1.0
+		c.drift_grip = 2.2
+		c.race_wind_on = false
+		c.track_grip = 1.0
+		c.gravity = 30.0
+		c.manual_gearbox = false
 
 
 func _advance_series_track() -> void:
@@ -909,8 +1591,43 @@ func _start_gta_parkour_mode(cfg: Dictionary = {}) -> void:
 	current_round = 1
 	endless_mode = false
 	_apply_season_theme(sea)
-	parkour_total_checkpoints = track_manager.build_gta_parkour_circuit(active_season)
-	hud.show_toast("🎢 PARKOUR · %s · %d CP · [Shift/F] Salto · [R] Respawn" % [weather.get_season_badge_text(), parkour_total_checkpoints], Color("#f472b6"))
+	parkour_route = str(cfg.get("route", parkour_route))
+	if parkour_route == "climb":
+		_parkour_best_m = 0.0
+		if DisplayServer.get_name() != "headless":
+			# Parte 46: la torre tarda en armarse; se genera en otro hilo con pantalla de carga
+			if _parkour_loading:
+				return
+			_parkour_loading = true
+			_set_all_controls(false)
+			var ls := LoadingScreen.create("Armando el Parkour…")
+			add_child(ls)
+			var rng := TrackManager.climb_rng(active_season)
+			var diff := ClimbRouteBuilder.difficulty_for_theme(active_season)
+			ClimbRouteBuilder.gen_progress = 0.0
+			var th := Thread.new()
+			th.start(func() -> Dictionary: return ClimbRouteBuilder.generate(rng, diff))
+			while th.is_alive():
+				ls.set_progress(ClimbRouteBuilder.gen_progress * 0.85)
+				await get_tree().process_frame
+			var route: Dictionary = th.wait_to_finish()
+			ls.set_title("Colocando obstáculos…")
+			ls.set_progress(0.9)
+			for _k in range(3):
+				await get_tree().process_frame
+			parkour_total_checkpoints = track_manager.build_extreme_climb(active_season, 0, route, rng)
+			ls.set_progress(1.0)
+			for _k in range(20):
+				await get_tree().process_frame
+			ls.queue_free()
+			_parkour_loading = false
+		else:
+			parkour_total_checkpoints = track_manager.build_extreme_climb(active_season)
+		hud.show_toast("🧗 ASCENSO MORTAL · %s · %d CP · Sin barandas: ¡no mires abajo!" % [weather.get_season_badge_text(), parkour_total_checkpoints], Color("#f472b6"))
+	else:
+		track_manager.climb_top_y = 0.0
+		parkour_total_checkpoints = track_manager.build_gta_parkour_circuit(active_season)
+		hud.show_toast("🎢 PARKOUR · %s · %d CP · [Shift/F] Salto · [R] Respawn" % [weather.get_season_badge_text(), parkour_total_checkpoints], Color("#f472b6"))
 	_start_race_countdown()
 
 
@@ -946,7 +1663,7 @@ func _begin_build_phase() -> void:
 		cam.build_focus = track_manager.get_build_focus_position()
 		hud.show_toast("🏗️ Esperando a que el Anfitrión construya los 4 tramos...", Color("#38bdf8"))
 		return
-	build_queue = [racers[0], racers[1], racers[2], racers[3]]
+	build_queue = racers.duplicate()
 
 	build_pick_total = build_queue.size()
 	build_pick_idx = 0
@@ -987,14 +1704,14 @@ func _run_bot_build_turn(bot: CarController) -> void:
 		track_manager.show_ghost(chosen_id)
 		cam.build_focus = track_manager.get_build_focus_position()
 		hud.show_toast("🤖 %s está colocando: %s..." % [bot.player_name, chosen_name], bot.car_color.lightened(0.2))
-		await get_tree().create_timer(0.75).timeout
+		await get_tree().create_timer(0.75, false).timeout
 		if state != GameState.BOT_BUILD:
 			return
 		track_manager.commit_piece(chosen_id)
 		if net != null and net.is_online and net.is_host:
 			net.broadcast_build_piece(chosen_id)
 		sfx.play("place")
-		await get_tree().create_timer(0.45).timeout
+		await get_tree().create_timer(0.45, false).timeout
 		if state != GameState.BOT_BUILD:
 			return
 
@@ -1038,7 +1755,11 @@ func _start_race_countdown() -> void:
 	for c in racers:
 		c.ai_mode = "race"
 		c.ai_waypoints = track_manager.all_world_waypoints.duplicate()
+		c.ai_lane_scales = track_manager.all_waypoint_lane_scales.duplicate()
+		c.ai_hop_points = track_manager.all_hop_points.duplicate()
 		c.ai_waypoint_idx = 0
+		c.ai_jump_points.assign(RaceTrackBuilder.jump_points if driving_mode else [])
+		c.race_wind_on = driving_mode
 
 	var is_local_2p_cam := (human_player_count == 2 and (net == null or not net.is_online))
 	cam.mode = GameCamera.CamMode.RACE if is_local_2p_cam else GameCamera.CamMode.PARKOUR_CHASE
@@ -1054,6 +1775,10 @@ func _on_car_finished(c: CarController) -> void:
 	if state != GameState.RACE or (active_mode != GameMode.BUILD_RACE and active_mode != GameMode.QUICK_RACE and active_mode != GameMode.RANDOM_CIRCUIT and active_mode != GameMode.TURBO_CUP and active_mode != GameMode.GTA_PARKOUR):
 		return
 	if round_finish_order.has(c):
+		return
+	if _is_net_client() and not _applying_net_event:
+		# Online: el host decide el orden de llegada para que todos vean el mismo resultado.
+		c.controls_enabled = false
 		return
 
 	if c == _get_local_car() and _local_finish_time < 0.0:
@@ -1072,6 +1797,8 @@ func _on_car_finished(c: CarController) -> void:
 	var pts := FINISH_POINTS[rank_idx] if rank_idx < FINISH_POINTS.size() else 20
 	scores[c] = int(scores.get(c, 0)) + pts
 	c.controls_enabled = false
+	if _is_net_host():
+		net.broadcast_race_event("finish", racers.find(c))
 
 	sfx.play("win" if rank_idx == 0 else "park", 0.0)
 	hud.show_toast("🏁 %d° %s  +%d pts!" % [rank_idx + 1, c.player_name, pts], c.car_color.lightened(0.2))
@@ -1081,18 +1808,26 @@ func _on_car_finished(c: CarController) -> void:
 
 
 func _check_race_round_over() -> void:
-	if state != GameState.RACE:
+	if state != GameState.RACE or _is_net_client():
 		return
 
-	# Rule: once N-1 racers (e.g. 3 of 4) have crossed the finish line, last place is already decided!
-	if round_finish_order.size() >= racers.size() - 1:
-		for c in racers:
-			if not round_finish_order.has(c):
-				round_finish_order.append(c)
-				var last_idx := round_finish_order.size() - 1
-				var pts := FINISH_POINTS[last_idx] if last_idx < FINISH_POINTS.size() else 20
-				scores[c] = int(scores.get(c, 0)) + pts
+	if round_finish_order.size() >= racers.size():
 		_conclude_race_round()
+		return
+
+	# Si ya llegaron N-1, el último puesto está decidido. Si el que falta es un bot se termina ya;
+	# si es una persona, le damos unos segundos para que pueda cruzar la meta.
+	if racers.size() >= 2 and round_finish_order.size() >= racers.size() - 1:
+		var human_left := false
+		for c in racers:
+			if not round_finish_order.has(c) and c.is_human():
+				human_left = true
+		if not human_left:
+			_conclude_race_round()
+			return
+		if race_finish_grace < 0.0:
+			race_finish_grace = 12.0
+			hud.show_toast("⏱ ¡12 segundos para cruzar la meta!", Color("#facc15"))
 		return
 
 	# If ALL human players have already finished, start a polite 7s timer so bots don't stall forever
@@ -1112,10 +1847,10 @@ func _assign_remaining_finish_positions() -> void:
 	if unfinished.is_empty():
 		return
 	unfinished.sort_custom(func(a: CarController, b: CarController) -> bool:
-		var pa := track_manager.get_progress_ratio(a.global_position)
-		var pb := track_manager.get_progress_ratio(b.global_position)
-		if not is_equal_approx(pa, pb):
-			return pa > pb
+		if a.lap != b.lap:
+			return a.lap > b.lap
+		if a.track_wp_idx != b.track_wp_idx:
+			return a.track_wp_idx > b.track_wp_idx
 		return a.safe_piece_idx > b.safe_piece_idx
 	)
 	for c in unfinished:
@@ -1123,12 +1858,18 @@ func _assign_remaining_finish_positions() -> void:
 		var rank_idx := round_finish_order.size() - 1
 		var pts := FINISH_POINTS[rank_idx] if rank_idx < FINISH_POINTS.size() else 20
 		scores[c] = int(scores.get(c, 0)) + pts
+		if _is_net_host():
+			net.broadcast_race_event("finish", racers.find(c))
 
 
 func _conclude_race_round() -> void:
 	if state != GameState.RACE:
 		return
+	if _is_net_client() and not _applying_net_event:
+		return
 	_assign_remaining_finish_positions()
+	if _is_net_host():
+		net.broadcast_race_event("round_over", -1)
 	state = GameState.ROUND_END
 	if weather:
 		weather.stop_and_reset()
@@ -1228,13 +1969,18 @@ func _start_parking_chaos_mode(reset_scores_flag: bool = true) -> void:
 		ghost.stop_all()
 
 	parking_time_left = PARKING_START_TIME
+	parking_finish_order.clear()
 
 	parking_arena = ParkingArena.new()
 	parking_arena.name = "ParkingArena"
+	parking_arena.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF # anima balizas/flecha en _process
 	add_child(parking_arena)
-	parking_arena.build_stage_1()
+	parking_arena.build_challenge_lot(racers, parking_count)
+	parking_arena.set_viewer(_get_local_car())
+	parking_time_left = PARKING_TIME_BASE + PARKING_TIME_PER_SPOT * float(parking_count)
 	parking_arena.set_guide_target(_get_local_car())
 	parking_arena.spot_claimed.connect(_on_parking_spot_claimed)
+	hud.show_toast("🅿️ Retos al azar: %d puestos · Semilla #%d" % [parking_arena.spots.size(), ParkingChallengeBuilder.last_seed], Color("#38bdf8"))
 	_refresh_scenic_island_clearance()
 
 	state = GameState.COUNTDOWN
@@ -1243,6 +1989,7 @@ func _start_parking_chaos_mode(reset_scores_flag: bool = true) -> void:
 	for c in racers:
 		c.ai_mode = "parking"
 		c.ai_parking_arena = parking_arena
+		c.ai_hop_points = parking_arena._hop_points.duplicate()
 		c.ai_target_spot = null
 
 	var is_local_2p_cam := (human_player_count == 2 and (net == null or not net.is_online))
@@ -1259,6 +2006,9 @@ func _start_parking_chaos_mode(reset_scores_flag: bool = true) -> void:
 func _on_parking_spot_claimed(spot: ParkingSpot, winner: CarController, claimed_count: int, total_spots: int) -> void:
 	if state != GameState.PARKING_ACTIVE:
 		return
+	if is_instance_valid(parking_arena) and parking_arena.own_spots:
+		_on_own_spot_parked(spot, winner)
+		return
 
 	scores[winner] = int(scores.get(winner, 0)) + spot.points_value
 	sfx.play("park", 0.03)
@@ -1274,15 +2024,46 @@ func _on_parking_spot_claimed(spot: ParkingSpot, winner: CarController, claimed_
 		_finish_parking_competition()
 
 
+func _on_own_spot_parked(spot: ParkingSpot, winner: CarController) -> void:
+	# Modo "Mi puesto": nadie compite por el mismo puesto; los puntos dependen de en qué
+	# posición termina cada uno su serie.
+	var done := parking_arena.get_done_count(winner)
+	var per := parking_arena.spots_per_player
+	sfx.play("park", 0.03)
+	if winner.is_human():
+		cam.add_shake(0.32)
+	if done < per:
+		if winner.is_human():
+			hud.show_toast("🅿️ ¡Bien estacionado en %s! Llevas %d de %d" % [spot.spot_name, done, per], winner.car_color.lightened(0.2))
+	elif not parking_finish_order.has(winner):
+		parking_finish_order.append(winner)
+		var pos := parking_finish_order.size()
+		var pts: int = PARKING_OWN_POINTS[mini(pos - 1, PARKING_OWN_POINTS.size() - 1)]
+		scores[winner] = int(scores.get(winner, 0)) + pts
+		hud.show_toast("🏁 %s completó sus %d puestos · %dº lugar (+%d pts)" % [winner.player_name, per, pos, pts], winner.car_color.lightened(0.2))
+		winner.controls_enabled = false
+	_refresh_leaderboard()
+	if parking_finish_order.size() >= racers.size():
+		_finish_parking_competition()
+
+
 func _finish_parking_competition() -> void:
 	if state != GameState.PARKING_ACTIVE:
 		return
+	if is_instance_valid(parking_arena) and parking_arena.own_spots:
+		# Se acabó el tiempo: quien no terminó suma algo por cada puesto logrado
+		for c in racers:
+			if not parking_finish_order.has(c):
+				scores[c] = int(scores.get(c, 0)) + parking_arena.get_done_count(c) * PARKING_OWN_PARTIAL_PTS
 	state = GameState.PARKING_END
 	_set_all_controls(false)
 	_refresh_leaderboard()
 
 	var claimed := parking_arena.get_claimed_count() if is_instance_valid(parking_arena) else 0
 	var total := parking_arena.spots.size() if is_instance_valid(parking_arena) else 8
+	if is_instance_valid(parking_arena) and parking_arena.own_spots:
+		claimed = parking_arena.get_done_count(_get_local_car())
+		total = parking_arena.spots_per_player
 	var sorted := _get_sorted_racers()
 	if cup_active and cup_act == 2:
 		hud.show_cup_act_result(2, "💥 Acto 3 FINAL: Isla en Colapso (¡El último en pie!)", "Parqueos ocupados: %d / %d\n\n--- TABLA ACUMULADA ---\n%s" % [claimed, total, _format_podium_text()])
@@ -1305,6 +2086,7 @@ func _start_collapse_final_act() -> void:
 
 	collapse_arena = CollapseArena.new()
 	collapse_arena.name = "CollapseArena"
+	collapse_arena.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF # baldosas animadas con tweens
 	add_child(collapse_arena)
 	collapse_arena.build_island()
 	_refresh_scenic_island_clearance()
@@ -1366,6 +2148,9 @@ func _clear_parking_arena() -> void:
 func _place_racers_on_grid(transforms: Array[Transform3D]) -> void:
 	for i in range(racers.size()):
 		var t := transforms[i % transforms.size()]
+		if racers.size() == 1:
+			# Jugando solo: sale centrado (en Parkour la pista se angosta a 3,8 m enseguida)
+			t.origin.x = 0.0
 		racers[i].reset_to_transform(t)
 
 
@@ -1385,7 +2170,7 @@ func _run_countdown_sequence(target_state: GameState, go_text: String) -> void:
 			return
 		hud.show_countdown(s[0], s[1])
 		sfx.play("countdown", 0.0)
-		await get_tree().create_timer(0.55).timeout
+		await get_tree().create_timer(0.55, false).timeout
 
 	if state != GameState.COUNTDOWN:
 		return
@@ -1394,10 +2179,18 @@ func _run_countdown_sequence(target_state: GameState, go_text: String) -> void:
 	if target_state == GameState.RACE:
 		_local_finish_time = -1.0
 		_last_record_line = ""
-		if weather:
+		_lap_start_time = 0.0
+		_best_lap_time = -1.0
+		if weather and (driving_mode or active_mode == GameMode.GTA_PARKOUR):
+			# Parkour (Edu): sin el ciclo de noche neón; tampoco viento ni tormentas
+			# En Carreras no hay viento, tormentas ni pista que se derrumba: pura conducción.
+			weather.stop_and_reset()
+		elif weather:
 			weather.start_dynamic_race_weather()
 		if ghost and (active_mode == GameMode.RANDOM_CIRCUIT or active_mode == GameMode.QUICK_RACE or active_mode == GameMode.TURBO_CUP):
 			var key := "mega_28" if active_mode == GameMode.QUICK_RACE else "seed_%d" % current_random_seed
+			if driving_mode:
+				key = "drive_%s_%d_L%d_%d" % [driving_cfg["layout"], driving_cfg["length"], driving_cfg["laps"], current_random_seed]
 			var best_t := ghost.begin_run(key)
 			if best_t > 0.0:
 				hud.show_toast("👻 Fantasma de Récord activo (%.2fs) — ¡Supéralo!" % best_t, Color("#00f5d4"))
@@ -1409,12 +2202,16 @@ func _run_countdown_sequence(target_state: GameState, go_text: String) -> void:
 	sfx.play("go", 0.0)
 	hud.show_countdown(go_text, Color("#2ec4b6"))
 	hud.show_race_phase()
-	await get_tree().create_timer(0.55).timeout
+	await get_tree().create_timer(0.55, false).timeout
 	if state == target_state:
 		hud.hide_countdown()
 
 
 func _on_car_fell_off(c: CarController) -> void:
+	if net != null and net.is_online and not _applying_net_event:
+		var slot := racers.find(c)
+		if c == _get_local_car() or (net.is_host and c.control_type == CarController.ControlType.BOT):
+			net.broadcast_race_event("fell", slot)
 	if state == GameState.RACE and (active_mode == GameMode.BUILD_RACE or active_mode == GameMode.QUICK_RACE or active_mode == GameMode.RANDOM_CIRCUIT or active_mode == GameMode.TURBO_CUP or active_mode == GameMode.GTA_PARKOUR):
 		if c.is_human():
 			cam.add_shake(0.45)
@@ -1436,10 +2233,12 @@ func _on_car_fell_off(c: CarController) -> void:
 		scores[c] = maxi(0, int(scores.get(c, 0)) - 25)
 		_refresh_leaderboard()
 		if is_instance_valid(parking_arena):
-			var idx := racers.find(c)
-			var spawns := parking_arena.get_spawn_transforms()
-			c.reset_to_transform(spawns[maxi(0, idx) % spawns.size()])
+			c.reset_to_transform(parking_arena.get_fall_respawn(c))
 			c.controls_enabled = true
+			if not c.is_human():
+				c.reset_parking_route()
+			elif c == _get_local_car():
+				cam.snap_to_target(c.global_position)
 
 	elif state == GameState.COLLAPSE_ACTIVE:
 		if not collapse_elim_order.has(c):
@@ -1461,7 +2260,7 @@ func _on_car_fell_off(c: CarController) -> void:
 
 
 func _respawn_racer_after_fall(c: CarController) -> void:
-	await get_tree().create_timer(0.6).timeout
+	await get_tree().create_timer(0.6, false).timeout
 	if state != GameState.RACE or not is_instance_valid(c) or c.has_finished:
 		return
 	c.parkour_falls += 1
@@ -1502,37 +2301,23 @@ func _on_car_bumped(c: CarController, strength: float) -> void:
 		sfx.play("bump")
 
 
-func _on_powerup_collected(c: CarController, item_id: String) -> void:
+func _on_car_lap_completed(c: CarController, laps_done: int) -> void:
+	if c == _get_local_car():
+		var lt := race_elapsed - _lap_start_time
+		_lap_start_time = race_elapsed
+		if _best_lap_time < 0.0 or lt < _best_lap_time:
+			_best_lap_time = lt
+			hud.show_toast("⏱ ¡Mejor vuelta! %.2fs" % lt, Color("#00f5d4"))
 	if c.is_human():
-		sfx.play("pickup")
-		var label := "⚡ NITRO" if item_id == "nitro" else ("💥 ONDA DE CHOQUE" if item_id == "shockwave" else "🛡️ ESCUDO NEÓN")
-		hud.show_toast("%s recogió %s!" % [c.player_name, label], Color("#ffd166"))
+		var left := c.laps_total - laps_done
+		var txt := "🏁 ¡ÚLTIMA VUELTA!" if left == 1 else "🔁 Vuelta %d / %d" % [laps_done + 1, c.laps_total]
+		hud.show_toast("%s  (%s)" % [txt, c.player_name], Color("#38bdf8"))
+		sfx.play("park", 0.0)
 
 
-func _on_powerup_used(c: CarController, item_id: String) -> void:
-	if net != null and net.is_online:
-		var slot_idx := racers.find(c)
-		if slot_idx >= 0 and (c == _get_local_car() or (net.is_host and c.control_type == CarController.ControlType.BOT)):
-			net.broadcast_powerup(slot_idx, item_id)
-	match item_id:
-		"nitro":
-			if c.is_human():
-				sfx.play("boost")
-		"shield":
-			if c.is_human():
-				sfx.play("shield")
-		"shockwave":
-			sfx.play("shockwave")
-			cam.add_shake(0.65)
-			for r in racers:
-				if is_instance_valid(r) and r != c and not r.has_fallen:
-					var diff := r.global_position - c.global_position
-					diff.y = 0.0
-					var dist := diff.length()
-					if dist < 9.5:
-						var dir := diff.normalized() if dist > 0.05 else Vector3.RIGHT
-						var strength := lerpf(24.0, 12.0, dist / 9.5)
-						r.apply_knockback(dir * strength + Vector3(0.0, 5.5, 0.0))
+func _on_car_drift_tier(c: CarController, tier: int) -> void:
+	if c.is_human():
+		sfx.play("drift_tier2" if tier >= 2 else "drift_tier1", 0.0)
 
 
 func _get_sorted_racers() -> Array[CarController]:
@@ -1576,13 +2361,15 @@ func _format_podium_text() -> String:
 	var lines := PackedStringArray()
 	for i in range(sorted.size()):
 		var c := sorted[i]
-		lines.append("%s  %s — %d pts" % [medals[i], c.player_name, int(scores.get(c, 0))])
+		lines.append("%s  %s — %d pts" % [medals[i] if i < medals.size() else ("%d°" % (i + 1)), c.player_name, int(scores.get(c, 0))])
 	return "\n".join(lines)
 
 
 func _spawn_scenic_backdrop() -> void:
 	var backdrop := Node3D.new()
 	backdrop.name = "ScenicBackdrop"
+	# Se mueve en _process (sigue al jugador): sin interpolación de física.
+	backdrop.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	add_child(backdrop)
 
 	var rock_mat := StandardMaterial3D.new()
@@ -1727,8 +2514,23 @@ func _spawn_scenic_backdrop() -> void:
 	o_mesh.size = Vector2(3600.0, 3600.0)
 	var o_mat := StandardMaterial3D.new()
 	o_mat.albedo_color = Color("#167fa8")
-	o_mat.roughness = 0.20
-	o_mat.metallic = 0.25
+	o_mat.roughness = 0.12
+	o_mat.metallic = 0.3
+	# Olas: mapa de normales con ruido (se repite cada 64 m)
+	var wn := NoiseTexture2D.new()
+	wn.width = 256
+	wn.height = 256
+	wn.seamless = true
+	wn.as_normal_map = true
+	wn.bump_strength = 6.0
+	var fnl := FastNoiseLite.new()
+	fnl.frequency = 0.03
+	fnl.fractal_octaves = 3
+	wn.noise = fnl
+	o_mat.normal_enabled = true
+	o_mat.normal_texture = wn
+	o_mat.normal_scale = 0.7
+	o_mat.uv1_scale = Vector3(3600.0 / 32.0, 3600.0 / 32.0, 1.0)
 	_scenic_ocean_mat = o_mat
 	_scenic_ocean_mesh = ocean
 	ocean.mesh = o_mesh
@@ -1852,6 +2654,16 @@ func _refresh_scenic_island_clearance() -> void:
 	# Keep dynamic fall threshold safely below any downhill track pieces!
 	var min_y := track_manager.get_min_track_y() if is_instance_valid(track_manager) else 0.0
 	var safe_fall_y := minf(-8.5, min_y - 9.5)
+	# Agua base de los 3 modos: un poco más abajo del punto donde se reaparece
+	_ocean_y = -48.0 if active_season in ["espacio", "futurista"] else safe_fall_y - 9.0
+	if _underwater:
+		# Superficie del mar por encima de toda la pista
+		var max_y := 0.0
+		for wp in track_manager.all_world_waypoints:
+			max_y = maxf(max_y, wp.y)
+		_ocean_y = max_y + 26.0
+	if is_instance_valid(_scenic_ocean_mesh):
+		_scenic_ocean_mesh.global_position.y = _ocean_y
 	for c in racers:
 		if is_instance_valid(c):
 			c.fall_y_threshold = safe_fall_y
@@ -1866,15 +2678,15 @@ func _refresh_scenic_island_clearance() -> void:
 		var blocked := false
 
 		if is_instance_valid(parking_arena):
-			# Keep clear of the entire 96m x 106m Parking Arena footprint
-			if absf(ipos.x) < 52.0 and ipos.y > -58.0 and ipos.y < 60.0:
+			# Las pistas flotantes del parqueo llegan hasta ~150 m del centro
+			if ipos.length() < 260.0:
 				blocked = true
 		elif is_instance_valid(collapse_arena):
 			# Keep clear of the Final Collapse Island footprint
 			if ipos.length() < 38.0:
 				blocked = true
 		else:
-			for wp in track_manager.all_world_waypoints:
+			for wp in track_manager.all_world_waypoints + track_manager.extra_clear_points:
 				if ipos.distance_to(Vector2(wp.x, wp.z)) < min_dist:
 					blocked = true
 					break
@@ -1882,35 +2694,118 @@ func _refresh_scenic_island_clearance() -> void:
 		node.visible = not blocked
 
 
+var music: AudioStreamPlayer = null
+
+
+func _setup_music() -> void:
+	# Música de fondo original (tools/generar_musica.py): suena en todo el juego, M la silencia
+	var st := load("res://assets/audio/musica_carrera.ogg") as AudioStreamOggVorbis
+	if st == null:
+		return
+	st.loop = true
+	st.loop_offset = 7.5 # la intro suena solo la primera vez
+	music = AudioStreamPlayer.new()
+	music.name = "Music"
+	music.stream = st
+	music.volume_db = -9.0
+	music.bus = "Musica"
+	music.process_mode = Node.PROCESS_MODE_ALWAYS
+	add_child(music)
+	music.play()
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_M:
+		if is_instance_valid(music):
+			music.stream_paused = not music.stream_paused
+			if is_instance_valid(hud):
+				hud.show_toast("🎵 Música %s (M)" % ("apagada" if music.stream_paused else "encendida"), Color("#38bdf8"))
+
+
 func _setup_input_map() -> void:
-	# 1P convenience (WASD + Arrows)
+	# 1 jugador: todo el teclado (WASD o flechas) + cualquier mando
 	_ensure_action("accelerate", [KEY_W, KEY_UP])
 	_ensure_action("brake", [KEY_S, KEY_DOWN])
 	_ensure_action("steer_left", [KEY_A, KEY_LEFT])
 	_ensure_action("steer_right", [KEY_D, KEY_RIGHT])
 	_ensure_action("drift", [KEY_SPACE])
+	_ensure_action("hop", [KEY_SHIFT, KEY_F])
+	_ensure_action("shift_up", [KEY_E])
+	_ensure_action("shift_down", [KEY_Q])
 
-	# Dedicated P1 (WASD + Space + Shift/F Mini-Hop)
+	# Pantalla compartida J1 (WASD + Espacio + Shift/F salto + E/Q cambios)
 	_ensure_action("p1_accelerate", [KEY_W])
 	_ensure_action("p1_brake", [KEY_S])
 	_ensure_action("p1_steer_left", [KEY_A])
 	_ensure_action("p1_steer_right", [KEY_D])
 	_ensure_action("p1_drift", [KEY_SPACE])
-	_ensure_action("p1_item", [KEY_F])
 	_ensure_action("p1_hop", [KEY_SHIFT, KEY_F])
+	_ensure_action("p1_shift_up", [KEY_E])
+	_ensure_action("p1_shift_down", [KEY_Q])
 
-	# Dedicated P2 (Arrows + Enter / Ctrl / Numpad 0 + M/KP1 Mini-Hop)
+	# Pantalla compartida J2 (Flechas + Enter/Ctrl/Num0 + M/Num1 salto + ./, cambios)
 	_ensure_action("p2_accelerate", [KEY_UP])
 	_ensure_action("p2_brake", [KEY_DOWN])
 	_ensure_action("p2_steer_left", [KEY_LEFT])
 	_ensure_action("p2_steer_right", [KEY_RIGHT])
 	_ensure_action("p2_drift", [KEY_ENTER, KEY_CTRL, KEY_KP_0])
-	_ensure_action("p2_item", [KEY_M, KEY_KP_1])
 	_ensure_action("p2_hop", [KEY_M, KEY_KP_1])
+	_ensure_action("p2_shift_up", [KEY_PERIOD, KEY_KP_3])
+	_ensure_action("p2_shift_down", [KEY_COMMA, KEY_KP_2])
 
 	_ensure_action("restart_round", [KEY_R])
+	_ensure_action("pause_menu", [KEY_ESCAPE])
 	_ensure_action("cam_left", [KEY_Q])
 	_ensure_action("cam_right", [KEY_E])
+
+	# Mandos: RT acelera, LT frena, stick izquierdo/cruceta gira, RB o B derrapa, A salta,
+	# Y/X suben/bajan marcha, Select reaparece, Start pausa.
+	# Sin prefijo: cualquier mando (-1). p1_: mando 0. p2_: mando 1.
+	for entry in [["", -1], ["p1_", 0], ["p2_", 1]]:
+		var pre: String = entry[0]
+		var dev: int = entry[1]
+		_ensure_joy_axis(pre + "accelerate", dev, JOY_AXIS_TRIGGER_RIGHT, 1.0)
+		_ensure_joy_axis(pre + "brake", dev, JOY_AXIS_TRIGGER_LEFT, 1.0)
+		_ensure_joy_axis(pre + "steer_left", dev, JOY_AXIS_LEFT_X, -1.0)
+		_ensure_joy_axis(pre + "steer_right", dev, JOY_AXIS_LEFT_X, 1.0)
+		_ensure_joy_buttons(pre + "steer_left", dev, [JOY_BUTTON_DPAD_LEFT])
+		_ensure_joy_buttons(pre + "steer_right", dev, [JOY_BUTTON_DPAD_RIGHT])
+		_ensure_joy_buttons(pre + "drift", dev, [JOY_BUTTON_RIGHT_SHOULDER, JOY_BUTTON_B])
+		_ensure_joy_buttons(pre + "hop", dev, [JOY_BUTTON_A])
+		_ensure_joy_buttons(pre + "shift_up", dev, [JOY_BUTTON_Y])
+		_ensure_joy_buttons(pre + "shift_down", dev, [JOY_BUTTON_X])
+		for act in ["steer_left", "steer_right", "accelerate", "brake"]:
+			InputMap.action_set_deadzone(pre + act, 0.18)
+	_ensure_joy_buttons("restart_round", -1, [JOY_BUTTON_BACK])
+	_ensure_joy_buttons("pause_menu", -1, [JOY_BUTTON_START])
+
+
+func _ensure_joy_axis(action_name: String, device: int, axis: JoyAxis, dir: float) -> void:
+	if not InputMap.has_action(action_name):
+		InputMap.add_action(action_name)
+	for ev in InputMap.action_get_events(action_name):
+		if ev is InputEventJoypadMotion and ev.axis == axis and ev.device == device:
+			return
+	var jm := InputEventJoypadMotion.new()
+	jm.device = device
+	jm.axis = axis
+	jm.axis_value = dir
+	InputMap.action_add_event(action_name, jm)
+
+
+func _ensure_joy_buttons(action_name: String, device: int, buttons: Array[JoyButton]) -> void:
+	if not InputMap.has_action(action_name):
+		InputMap.add_action(action_name)
+	for b in buttons:
+		var exists := false
+		for ev in InputMap.action_get_events(action_name):
+			if ev is InputEventJoypadButton and ev.button_index == b and ev.device == device:
+				exists = true
+		if not exists:
+			var jb := InputEventJoypadButton.new()
+			jb.device = device
+			jb.button_index = b
+			InputMap.action_add_event(action_name, jb)
 
 
 func _ensure_action(action_name: String, keys: Array[Key]) -> void:

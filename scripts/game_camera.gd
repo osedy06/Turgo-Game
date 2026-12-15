@@ -13,6 +13,11 @@ var mode: CamMode = CamMode.TITLE
 var race_target: CarController
 var race_targets: Array[CarController] = []
 var garage_target: CarController = null
+# Encaje de la cámara del garaje con la plataforma de la imagen de fondo (taller_garaje.jpg).
+const GARAGE_PITCH_DEG := 17.0
+const GARAGE_DIST := 7.6
+const GARAGE_SHIFT_X := 1.75
+const GARAGE_SHIFT_Y := 0.45
 var build_focus: Vector3 = Vector3.ZERO
 var build_yaw_offset: float = 0.0
 
@@ -27,6 +32,13 @@ var _title_angle: float = 0.35
 
 func _ready() -> void:
 	fov = 43.0
+	# La cámara se mueve en _process (cada fotograma): no debe interpolarse ella misma,
+	# pero sí lee la posición interpolada del carro para seguirlo sin tirones.
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+
+
+static func _smooth_xf(n: Node3D) -> Transform3D:
+	return n.get_global_transform_interpolated()
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -81,10 +93,12 @@ func _process(delta: float) -> void:
 			target_fov = 44.0
 
 		CamMode.GARAGE:
-			_title_angle += delta * 0.48
-			var g_center := garage_target.global_position if is_instance_valid(garage_target) else Vector3(0.0, 0.8, -7.5)
-			desired_look = g_center + Vector3(1.1, 0.7, 0.0)
-			target_pos = g_center + Vector3(sin(_title_angle) * 5.6, 2.55, cos(_title_angle) * 5.6)
+			# Cámara fija con el mismo ángulo de la foto del taller (fondo): el carro gira solo
+			# sobre la plataforma, a la izquierda de la pantalla, lejos del panel del garaje.
+			var g_center := garage_target.global_position if is_instance_valid(garage_target) else Vector3(0.0, 0.0, -7.2)
+			var g_pitch := deg_to_rad(GARAGE_PITCH_DEG)
+			target_pos = g_center + Vector3(0.0, sin(g_pitch), cos(g_pitch)) * GARAGE_DIST + Vector3(GARAGE_SHIFT_X, GARAGE_SHIFT_Y, 0.0)
+			desired_look = target_pos + Vector3(0.0, -sin(g_pitch), -cos(g_pitch)) * GARAGE_DIST
 			target_fov = 40.0
 
 		CamMode.BUILD:
@@ -111,7 +125,7 @@ func _process(delta: float) -> void:
 				var avg_vel := Vector3.ZERO
 				var any_boost := false
 				for t in alive_targets:
-					center += t.global_position
+					center += _smooth_xf(t).origin
 					avg_vel += Vector3(t.velocity.x, 0.0, t.velocity.z)
 					if t.boost_timer > 0.0:
 						any_boost = true
@@ -120,7 +134,7 @@ func _process(delta: float) -> void:
 
 				var max_spread := 0.0
 				for t in alive_targets:
-					max_spread = maxf(max_spread, center.distance_to(t.global_position))
+					max_spread = maxf(max_spread, center.distance_to(_smooth_xf(t).origin))
 
 				var look_ahead := avg_vel * 0.24
 				if look_ahead.length() > 7.5:
@@ -131,13 +145,14 @@ func _process(delta: float) -> void:
 				var spread_zoom := clampf(max_spread * 0.55, 0.0, 14.0)
 				var base_race := Vector3(7.5, 16.5, 13.5) * z_scale
 				target_pos = desired_look + base_race + Vector3(spread_zoom * 0.25, speed_zoom + spread_zoom, speed_zoom * 0.65 + spread_zoom * 0.72)
-				target_fov = 49.0 if any_boost else 43.0
+				target_fov = (49.0 if any_boost else 43.0) + clampf(avg_vel.length() * 0.22, 0.0, 8.0)
 
 		CamMode.PARKOUR_CHASE:
 			# Iconic GTA V 3rd-Person Behind-the-Car Stunt Chase Camera!
 			if is_instance_valid(race_target):
 				var car := race_target
-				var fwd := -car.global_transform.basis.z
+				var car_xf := _smooth_xf(car)
+				var fwd := -car_xf.basis.z
 				if car._loop_active:
 					# Pull back to cinematic side-rear angle during 360° loops so you see the full vertical loop!
 					fwd = -car._loop_piece.global_transform.basis.z if is_instance_valid(car._loop_piece) else Vector3.FORWARD
@@ -151,9 +166,15 @@ func _process(delta: float) -> void:
 				var dist_back: float = 10.6 * chase_scale
 				var height_up: float = 4.4 * chase_scale
 				var side_off := right * (5.5 if car._loop_active else 0.0)
-				target_pos = car.global_position - fwd * dist_back + Vector3(0.0, height_up, 0.0) + side_off
-				desired_look = car.global_position + fwd * 6.8 + Vector3(0.0, 1.35, 0.0)
-				target_fov = 64.0 if (car.boost_timer > 0.0 or car._loop_active) else 56.0
+				target_pos = car_xf.origin - fwd * dist_back + Vector3(0.0, height_up, 0.0) + side_off
+				desired_look = car_xf.origin + fwd * 6.8 + Vector3(0.0, 1.35, 0.0)
+				# Sensación de velocidad: el ángulo se abre y la cámara se queda un poco atrás al ir rápido
+				var top := maxf(1.0, car.max_speed * car.speed_scale)
+				var sp_t := clampf(Vector2(car.velocity.x, car.velocity.z).length() / top, 0.0, 1.3)
+				target_fov = (64.0 if (car.boost_timer > 0.0 or car._loop_active) else 56.0) + 12.0 * sp_t * sp_t
+				target_pos -= fwd * (1.6 * sp_t)
+				if sp_t > 0.85 and car.is_on_floor():
+					_shake_amount = maxf(_shake_amount, 0.04 * (sp_t - 0.85) / 0.45)
 
 	var pos_smooth := 1.0 - exp(-7.0 * delta)
 	var look_smooth := 1.0 - exp(-9.5 * delta)

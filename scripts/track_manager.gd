@@ -15,6 +15,13 @@ var first_intact_piece_idx: int = 0
 var ghost_piece: TrackPiece
 var current_tip: Transform3D = Transform3D.IDENTITY
 var all_world_waypoints: Array[Vector3] = []
+# Cuánto puede separarse un bot de la línea central en cada waypoint (1 = libre, 0 = centro exacto)
+var all_waypoint_lane_scales: PackedFloat32Array = PackedFloat32Array()
+# Bordes de escalones donde hay que usar el mini-salto (los bots también saltan ahí)
+var all_hop_points: Array[Vector3] = []
+var extra_clear_points: Array[Vector3] = [] # rutas alternas del parkour (el paisaje no debe taparlas)
+var climb_top_y := 0.0 # altura de la cima del parkour (barra de metros)
+var tower_scenery := false # parkour en torre: el paisaje va alrededor, no entre pisos
 
 var _pieces_root: Node3D
 var _scenery_root: Node3D
@@ -38,6 +45,9 @@ func _ensure_pieces_root() -> void:
 
 
 func clear_all() -> void:
+	tower_scenery = false
+	ClimbRouteBuilder.lift_zones = []
+	ClimbRouteBuilder.slide_active = false
 	_ensure_pieces_root()
 	clear_ghost()
 	for child in _pieces_root.get_children():
@@ -48,6 +58,7 @@ func clear_all() -> void:
 		child.queue_free()
 	placed_pieces.clear()
 	collapsed_pieces.clear()
+	is_lap_circuit = false
 	first_intact_piece_idx = 0
 	all_world_waypoints.clear()
 	start_piece = null
@@ -434,6 +445,213 @@ func generate_random_circuit(piece_count: int = 30, style: String = "balanced", 
 	return used_seed
 
 
+var is_lap_circuit: bool = false
+
+
+func generate_driving_track(layout: String, length_val: int, seed_val: int, season_id: String) -> int:
+	# Modo Carreras: carretera continua sin obstáculos (ver RaceTrackBuilder).
+	var rng := RandomNumberGenerator.new()
+	var used_seed := seed_val if seed_val != 0 else randi_range(1000, 99999)
+	rng.seed = used_seed
+	clear_all()
+	is_lap_circuit = (layout == "circuit")
+
+	start_piece = TrackCatalog.create_piece("start")
+	start_piece.placement_transform = Transform3D.IDENTITY
+	start_piece.transform = Transform3D.IDENTITY
+	_pieces_root.add_child(start_piece)
+	placed_pieces.append(start_piece)
+
+	RaceTrackBuilder.theme = season_id
+	_restyle_drive_endpiece(start_piece, 14.0)
+	RaceTrackBuilder.add_gantry(start_piece, Transform3D(Basis.IDENTITY, Vector3(0.0, 0.0, -12.0)), "INICIO", 5.0)
+	var samples := RaceTrackBuilder.generate_centerline(layout, length_val, rng)
+	if RaceTrackBuilder.custom_widths.size() != samples.size():
+		RaceTrackBuilder.apply_elevation(samples, rng, 3.2 if length_val >= 24 else 2.2)
+	# Sin zonas de escape: la pista es solo la pista y salirse = caerse
+	for seg in RaceTrackBuilder.build_segments(samples, is_lap_circuit, null):
+		_pieces_root.add_child(seg)
+		placed_pieces.append(seg)
+
+	if is_lap_circuit:
+		# En circuito se llega a la salida por detrás: quitar el muro trasero de la pieza "start".
+		for n in start_piece.get_children():
+			if n is Node3D and (n as Node3D).position.distance_to(Vector3(0.0, 0.45, 0.35)) < 0.05:
+				n.queue_free()
+		# La línea de salida es también la de meta: se cruza una vez por vuelta.
+		start_piece.add_trigger_area(Vector3(0.0, 1.6, -11.0), Vector3(9.6, 3.6, 1.2), "finish")
+		finish_piece = null
+		current_tip = Transform3D.IDENTITY
+	else:
+		current_tip = RaceTrackBuilder.frame_at(samples, samples.size() - 1)
+		finish_piece = TrackCatalog.create_piece("finish")
+		finish_piece.placement_transform = current_tip
+		finish_piece.transform = current_tip
+		_pieces_root.add_child(finish_piece)
+		_restyle_drive_endpiece(finish_piece, 12.0)
+		RaceTrackBuilder.add_gantry(finish_piece, Transform3D(Basis.IDENTITY, Vector3(0.0, 0.0, -6.0)), "🏁 META", 5.0)
+		RaceTrackBuilder.add_checker_line(finish_piece, Transform3D(Basis.IDENTITY, Vector3(0.0, 0.0, -5.0)), RaceTrackBuilder.ENTRY_WIDTH, 3.4)
+
+	_rebuild_waypoints()
+	track_updated.emit()
+	return used_seed
+
+
+# Salida y meta de Carrera con la misma carretera elevada (bordillos, viga y pilares)
+# en vez de las piezas temáticas del catálogo: así todo encaja. Se conservan los gatillos.
+func _restyle_drive_endpiece(piece: TrackPiece, length: float) -> void:
+	for child in piece.get_children():
+		if child is Area3D:
+			continue
+		piece.remove_child(child)
+		child.queue_free()
+	piece._all_meshes.clear()
+	piece._all_colliders.clear()
+	var pts := PackedVector3Array()
+	var z := 0.0
+	while z >= -length - 0.01:
+		pts.append(piece.placement_transform * Vector3(0.0, 0.0, z))
+		z -= RaceTrackBuilder.SAMPLE_STEP
+	var saved := RaceTrackBuilder.custom_widths
+	RaceTrackBuilder.custom_widths = PackedFloat32Array()
+	for seg in RaceTrackBuilder.build_segments(pts, false, null):
+		seg.transform = piece.placement_transform.affine_inverse() * seg.placement_transform
+		piece.add_child(seg)
+	RaceTrackBuilder.custom_widths = saved
+
+
+static func climb_rng(theme_id: String, seed_val: int = 0) -> RandomNumberGenerator:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_val if seed_val != 0 else 91300 + abs(theme_id.hash() % 997)
+	return rng
+
+
+func build_extreme_climb(theme_id: String, seed_val: int = 0, pre_route: Dictionary = {}, pre_rng: RandomNumberGenerator = null) -> int:
+	# Parkour extremo "Ascenso mortal" (ver ClimbRouteBuilder). Devuelve el número de checkpoints.
+	# pre_route/pre_rng: ruta ya generada en otro hilo (pantalla de carga, Parte 46)
+	RaceTrackBuilder.theme = ""
+	var rng := pre_rng if pre_rng != null else climb_rng(theme_id, seed_val)
+	clear_all()
+	start_piece = TrackCatalog.create_piece("start")
+	start_piece.placement_transform = Transform3D.IDENTITY
+	start_piece.transform = Transform3D.IDENTITY
+	_pieces_root.add_child(start_piece)
+	placed_pieces.append(start_piece)
+
+	var route := pre_route if not pre_route.is_empty() else ClimbRouteBuilder.generate(rng, ClimbRouteBuilder.difficulty_for_theme(theme_id))
+	tower_scenery = bool(route.get("tower", false))
+	if tower_scenery:
+		var decor := ClimbRouteBuilder.build_tower_decor(route, rng)
+		var holder := Node3D.new()
+		holder.name = "TowerDecorHolder"
+		holder.add_child(decor)
+		_pieces_root.add_child(holder)
+	ClimbRouteBuilder.compute_lift_zones(route)
+	if not ClimbRouteBuilder.lift_zones.is_empty():
+		var lifts := ClimbRouteBuilder.build_lift_decor()
+		lifts.name = "LiftDecor"
+		_pieces_root.add_child(lifts)
+	# Contenedores que se mueven de lado a lado sobre la ruta
+	if not (route.get("movers", []) as Array).is_empty():
+		var mv_root := Node3D.new()
+		mv_root.name = "MovingContainers"
+		_pieces_root.add_child(mv_root)
+		for info in route["movers"]:
+			if str(info.get("kind", "")) == "pendulo":
+				mv_root.add_child(WreckingBall.create(info))
+			elif str(info.get("kind", "")) in ["rejilla", "cristal"]:
+				mv_root.add_child(FallingGrate.create(info))
+			else:
+				mv_root.add_child(MovingContainer.create(info))
+	# Bucles verticales (pieza 19 del kit) y tubos cerrados (pieza 16)
+	for lp in route.get("loops", []):
+		var loop := TrackPiece.new()
+		loop.piece_id = "climb_loop"
+		var lf: Vector3 = lp["fwd"]
+		loop.transform = Transform3D(Basis.looking_at(lf, Vector3.UP), lp["pos"])
+		loop.placement_transform = loop.transform
+		_pieces_root.add_child(loop)
+		loop.add_loop_360(ClimbRouteBuilder.LOOP_R, ClimbRouteBuilder.LOOP_W, ClimbRouteBuilder.LOOP_SHIFT, 36)
+		# Parte 39 (Edu): bucle "a mano" (más gravedad, se va de lado, angosto)
+		loop.set_meta("loop_hard", true)
+		loop.set_meta("loop_half_w", ClimbRouteBuilder.LOOP_W * 0.5)
+	# Parte 46: paredes a 90° (media vuelta por una pared vertical)
+	for wl in route.get("walls", []):
+		var wall := TrackPiece.new()
+		wall.piece_id = "climb_wall"
+		var wf: Vector3 = wl["fwd"]
+		wall.transform = Transform3D(Basis.looking_at(wf, Vector3.UP), wl["pos"])
+		wall.placement_transform = wall.transform
+		_pieces_root.add_child(wall)
+		wall.add_wall_ride(float(wl["r"]), float(wl["w"]), float(wl["side"]))
+	# Turbos en el piso (antes de paredes y mega saltos)
+	for bp in route.get("boosts", []):
+		var bpc := TrackPiece.new()
+		bpc.piece_id = "climb_boost"
+		var bf: Vector3 = bp["fwd"]
+		bpc.transform = Transform3D(Basis.looking_at(bf, Vector3.UP), bp["pos"])
+		bpc.placement_transform = bpc.transform
+		_pieces_root.add_child(bpc)
+		bpc.add_boost_pad(Vector3.ZERO, 4.0, 4.0)
+	# Tramos congelados (espirales con hielo): zona que resbala
+	var rs: PackedVector3Array = route["samples"]
+	var rw: PackedFloat32Array = route["widths"]
+	for rg in route.get("ice", []):
+		var ice_root := Area3D.new()
+		ice_root.name = "IceZone"
+		ice_root.collision_layer = 8
+		ice_root.collision_mask = 2
+		ice_root.set_meta("trigger_type", "ice")
+		for q in range(int(rg[0]), int(rg[1])):
+			var fa := RaceTrackBuilder.frame_at(rs, q)
+			var mid := (rs[q] + rs[q + 1]) * 0.5
+			var col := CollisionShape3D.new()
+			var box := BoxShape3D.new()
+			box.size = Vector3(rw[mini(q, rw.size() - 1)] + 0.6, 2.2, rs[q].distance_to(rs[q + 1]) + 0.4)
+			col.shape = box
+			col.transform = Transform3D(fa.basis, mid + fa.basis.y * 0.9)
+			ice_root.add_child(col)
+		_pieces_root.add_child(ice_root)
+	climb_top_y = rs[rs.size() - 1].y
+	ClimbRouteBuilder.slide_active = true
+	for tb in route.get("tubes", []):
+		_pieces_root.add_child(ClimbRouteBuilder.build_tube(route["samples"], int(tb[0]), int(tb[1])))
+	var cp_total := 0
+	for seg in ClimbRouteBuilder.build_pieces(route, theme_id):
+		_pieces_root.add_child(seg)
+		placed_pieces.append(seg)
+		if seg.has_meta("climb_cp"):
+			cp_total += 1
+			seg.add_checkpoint_beacon(Vector3.ZERO, int(seg.get_meta("climb_cp")), placed_pieces.size() - 1)
+
+	var samples: PackedVector3Array = route["samples"]
+	current_tip = RaceTrackBuilder.frame_at(samples, samples.size() - 1)
+	finish_piece = TrackCatalog.create_piece("finish")
+	finish_piece.placement_transform = current_tip
+	finish_piece.transform = current_tip
+	_pieces_root.add_child(finish_piece)
+
+	_rebuild_waypoints()
+	track_updated.emit()
+	return cp_total
+
+
+func _runoff_material(season_id: String) -> StandardMaterial3D:
+	var col := Color("#4d7c3a") # pasto
+	match season_id:
+		"desierto", "agua":
+			col = Color("#d9b26f") # arena
+		"hielo", "nieve":
+			col = Color("#e2ecf5") # nieve
+		"lava":
+			col = Color("#3b2a2a") # basalto
+		"espacio", "futurista":
+			col = Color("#3b3360")
+		"forestal":
+			col = Color("#5c6b2e")
+	return TrackPiece._make_mat(col, 0.95, 0.0)
+
+
 func can_place_piece(piece_id: String) -> bool:
 	var probe := TrackCatalog.create_piece(piece_id)
 	var candidate_pts: Array[Vector3] = []
@@ -550,7 +768,60 @@ func get_spawn_transforms() -> Array[Transform3D]:
 		Transform3D(Basis.IDENTITY, Vector3(2.4, 0.65, -8.2)),
 		Transform3D(Basis.IDENTITY, Vector3(-2.4, 0.65, -4.6)),
 		Transform3D(Basis.IDENTITY, Vector3(2.4, 0.65, -4.6)),
+		# Jugadores 5 a 8 (salas online de hasta 8)
+		Transform3D(Basis.IDENTITY, Vector3(-2.4, 0.65, -1.0)),
+		Transform3D(Basis.IDENTITY, Vector3(2.4, 0.65, -1.0)),
+		Transform3D(Basis.IDENTITY, Vector3(-2.4, 0.65, -11.8)),
+		Transform3D(Basis.IDENTITY, Vector3(2.4, 0.65, -11.8)),
 	]
+
+
+func get_nearest_piece_index_near(world_pos: Vector3, center_idx: int, back: int = 1, ahead: int = 3, max_dist: float = 14.0) -> int:
+	# Búsqueda acotada alrededor de la pieza actual (barata para llamar cada frame).
+	# Devuelve -1 si ninguna pieza de la ventana está suficientemente cerca.
+	if placed_pieces.is_empty():
+		return -1
+	var lo := clampi(center_idx - back, 0, placed_pieces.size() - 1)
+	var hi := clampi(center_idx + ahead, 0, placed_pieces.size() - 1)
+	var best_idx := -1
+	var best_dist := max_dist * max_dist
+	for i in range(lo, hi + 1):
+		for wp in placed_pieces[i].get_world_waypoints():
+			var d := world_pos.distance_squared_to(wp)
+			if d < best_dist:
+				best_dist = d
+				best_idx = i
+	return best_idx
+
+
+func get_progress_index(world_pos: Vector3, hint_idx: int) -> int:
+	# Índice del waypoint global más cercano, buscando primero cerca del último conocido.
+	var n := all_world_waypoints.size()
+	if n == 0:
+		return 0
+	var lo := clampi(hint_idx - 6, 0, n - 1)
+	var hi := clampi(hint_idx + 24, 0, n - 1)
+	var best_idx := hint_idx
+	var best_dist := INF
+	for i in range(lo, hi + 1):
+		var d := world_pos.distance_squared_to(all_world_waypoints[i])
+		if d < best_dist:
+			best_dist = d
+			best_idx = i
+	if best_dist > 18.0 * 18.0:
+		# Lejos de la ventana (portal, respawn, atajo): búsqueda completa.
+		for i in range(n):
+			var d := world_pos.distance_squared_to(all_world_waypoints[i])
+			if d < best_dist:
+				best_dist = d
+				best_idx = i
+	return clampi(best_idx, 0, n - 1)
+
+
+func get_progress_ratio_for_index(wp_idx: int) -> float:
+	if all_world_waypoints.size() < 2:
+		return 0.0
+	return clampf(float(wp_idx) / float(all_world_waypoints.size() - 1), 0.0, 1.0)
 
 
 func get_nearest_piece_index(world_pos: Vector3) -> int:
@@ -574,6 +845,8 @@ func get_piece_respawn_transform(piece_idx: int, lane_x: float = 0.0) -> Transfo
 	var idx := clampi(maxi(piece_idx, first_intact_piece_idx), 0, placed_pieces.size() - 1)
 	if idx == 0:
 		return Transform3D(Basis.IDENTITY, Vector3(clampf(lane_x, -2.0, 2.0), 0.75, -6.5))
+	while idx > 1 and bool(placed_pieces[idx].get_meta("unsafe_respawn", false)):
+		idx -= 1
 	var p := placed_pieces[idx]
 	# Spawn right at the solid flat entry apron of that piece (never over a jump gap!)
 	var local_offset := Transform3D(Basis.IDENTITY, Vector3(clampf(lane_x, -1.6, 1.6), 0.85, -1.5))
@@ -648,12 +921,29 @@ func get_min_track_y() -> float:
 
 func _rebuild_waypoints() -> void:
 	all_world_waypoints.clear()
+	all_waypoint_lane_scales.clear()
+	all_hop_points.clear()
+	extra_clear_points.clear()
 	for p in placed_pieces:
-		for wp in p.get_world_waypoints():
-			all_world_waypoints.append(wp)
+		for hp in p.get_meta("hop_points", []):
+			all_hop_points.append(hp)
+		for bp in p.get_meta("branch_pts", []):
+			extra_clear_points.append(bp)
+		var scales: Array = p.get_meta("wp_lane_scale", [])
+		var wps := p.get_world_waypoints()
+		for wi in range(wps.size()):
+			all_world_waypoints.append(wps[wi])
+			all_waypoint_lane_scales.append(float(scales[wi]) if wi < scales.size() else 1.0)
 	if is_instance_valid(finish_piece):
 		for wp in finish_piece.get_world_waypoints():
 			all_world_waypoints.append(wp)
+			all_waypoint_lane_scales.append(1.0)
+	if is_lap_circuit and is_instance_valid(start_piece):
+		# Circuito: repetir los waypoints de la recta de salida al final para que la IA
+		# y el progreso "vean" la línea de meta (z = -11) por delante al cerrar la vuelta.
+		for wp in start_piece.get_world_waypoints():
+			all_world_waypoints.append(wp)
+			all_waypoint_lane_scales.append(1.0)
 	refresh_biome_scenery()
 
 
@@ -692,6 +982,23 @@ func refresh_biome_scenery() -> void:
 			island_prop = "space_asteroid_island"
 			accent_prop = "crystal_spire"
 
+	if tower_scenery:
+		# Torre del parkour: islas alrededor de la torre (nunca entre sus pisos)
+		var bmin := Vector3(INF, INF, INF)
+		var bmax := Vector3(-INF, -INF, -INF)
+		for wp in all_world_waypoints + extra_clear_points:
+			bmin = bmin.min(wp)
+			bmax = bmax.max(wp)
+		var center := (bmin + bmax) * 0.5
+		var half := maxf(bmax.x - bmin.x, bmax.z - bmin.z) * 0.5
+		for k in range(16):
+			var a := TAU * float(k) / 16.0 + rng.randf_range(-0.15, 0.15)
+			var r := half * 1.42 + rng.randf_range(18.0, 40.0)
+			var pos := Vector3(center.x + sin(a) * r, lerpf(bmin.y - 8.0, bmax.y + 4.0, rng.randf()), center.z - cos(a) * r)
+			var sc := rng.randf_range(1.6, 2.8)
+			VisualProps.spawn_glb(_scenery_root, island_prop, pos, Vector3(0.0, rng.randf_range(0.0, 360.0), 0.0), Vector3(sc, sc * rng.randf_range(0.85, 1.3), sc))
+		return
+
 	var warn_ids: Array[String] = [
 		"sharp_l_left", "sharp_l_right", "narrow_l_left", "narrow_l_right",
 		"danger_drop_l_left", "danger_drop_l_right", "calibrated_speed_jump",
@@ -719,7 +1026,7 @@ func refresh_biome_scenery() -> void:
 			var side_m: float = 1.0 if ((i / 2) % 2 == 0) else -1.0
 			var dist_m: float = rng.randf_range(17.5, 29.0)
 			var mesa_pos: Vector3 = xf.origin + right_v * (side_m * dist_m) + fwd_v * rng.randf_range(2.0, 10.0) + Vector3(0.0, rng.randf_range(-2.2, 2.8), 0.0)
-			if _is_clear_of_track(mesa_pos, 12.5):
+			if _is_clear_of_track(mesa_pos, 17.0, 45.0):
 				var m_scale: float = rng.randf_range(1.15, 1.95)
 				VisualProps.spawn_glb(_scenery_root, island_prop, mesa_pos, Vector3(0.0, rng.randf_range(0.0, 360.0), 0.0), Vector3(m_scale, m_scale * rng.randf_range(0.85, 1.25), m_scale))
 
@@ -738,10 +1045,11 @@ func refresh_biome_scenery() -> void:
 						VisualProps.spawn_glb(_scenery_root, "boulder_cluster", rock_pos, Vector3(0.0, rng.randf_range(0.0, 360.0), 0.0), Vector3.ONE * rng.randf_range(0.7, 1.2))
 
 
-func _is_clear_of_track(world_pos: Vector3, min_horiz_dist: float) -> bool:
+func _is_clear_of_track(world_pos: Vector3, min_horiz_dist: float, max_dy: float = 7.5) -> bool:
+	# max_dy: las mesas son muy altas; con pistas que suben y bajan hay que revisar todos los niveles
 	var min_sq := min_horiz_dist * min_horiz_dist
 	for wp in all_world_waypoints:
-		if absf(wp.y - world_pos.y) > 7.5:
+		if absf(wp.y - world_pos.y) > max_dy:
 			continue
 		var dx := wp.x - world_pos.x
 		var dz := wp.z - world_pos.z

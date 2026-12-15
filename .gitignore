@@ -8,3 +8,4 @@
 # Exports
 /builds/
 *.tmp
+__pycache__/

@@ -12,6 +12,7 @@ func _ready() -> void:
 	for i in range(10):
 		var p := AudioStreamPlayer.new()
 		p.volume_db = -6.0
+		p.bus = "Efectos"
 		add_child(p)
 		_players.append(p)
 
@@ -22,7 +23,8 @@ func _ready() -> void:
 	_streams["bump"] = _synth_noise_hit(0.14, 150.0, 0.45)
 	_streams["pickup"] = _synth_arpeggio([587.33, 880.0, 1174.66], 0.06, 0.36)
 	_streams["shockwave"] = _synth_noise_hit(0.32, 95.0, 0.55)
-	_streams["shield"] = _synth_tone(420.0, 740.0, 0.24, 0.32, "sine")
+	_streams["drift_tier1"] = _synth_tone(660.0, 880.0, 0.09, 0.30, "triangle")
+	_streams["drift_tier2"] = _synth_arpeggio([880.0, 1174.66], 0.06, 0.32)
 	_streams["park"] = _synth_arpeggio([523.25, 659.25, 783.99, 1046.5], 0.055, 0.38)
 	_streams["fall"] = _synth_tone(540.0, 140.0, 0.38, 0.34, "sine")
 	_streams["win"] = _synth_arpeggio([523.25, 659.25, 783.99, 1046.5, 1318.5], 0.075, 0.40)
