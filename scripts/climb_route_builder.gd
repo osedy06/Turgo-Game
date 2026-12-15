@@ -1017,7 +1017,7 @@ const T_CLEAR_Y := 7.5 # dos pisos que se tapan deben estar al menos así de sep
 static var tower_height_base := 500.0
 # Decorado del Parkour: 0 = limpio (solo pista, cielo y agua), 1 = estructuras ancladas
 # (andamios, vigas bajo la pista, columnas de contenedores), 2 = también lo que flota
-static var tower_decor_level := 1
+static var tower_decor_level := 0
 # Pista de un solo tono (propuesta a Edu); false = colores por tramo como antes
 static var mono_road := false
 # Tramos de enlace que pueden repetirse; los obstáculos salen máximo 2 veces por pista
