@@ -10,117 +10,14 @@ enum BodyStyle {
 	MONSTER_3D,
 }
 
-const BLENDER_MONSTER_PATH := "res://assets/cars/edu/muscle_monster_v8.glb"
+const BLENDER_MONSTER_PATH := "res://assets/cars/muscle_monster_v8.glb"
 const STYLE_GLB_PATHS: Dictionary = {
-	BodyStyle.SPORT: "res://assets/cars/edu/sport_hyper_gt.glb",
-	BodyStyle.MUSCLE_V8: "res://assets/cars/edu/muscle_street_v8.glb",
-	BodyStyle.FORMULA: "res://assets/cars/edu/formula_apex_f1.glb",
-	BodyStyle.OFFROAD: "res://assets/cars/edu/offroad_baja_4x4.glb",
-	BodyStyle.MONSTER_3D: "res://assets/cars/edu/muscle_monster_v8.glb",
+	BodyStyle.SPORT: "res://assets/cars/sport_hyper_gt.glb",
+	BodyStyle.MUSCLE_V8: "res://assets/cars/muscle_street_v8.glb",
+	BodyStyle.FORMULA: "res://assets/cars/formula_apex_f1.glb",
+	BodyStyle.OFFROAD: "res://assets/cars/offroad_baja_4x4.glb",
+	BodyStyle.MONSTER_3D: "res://assets/cars/muscle_monster_v8.glb",
 }
-# Carros de Edu (assets/cars/edu): una sola textura compartida; el shader cambia la
-# pintura horneada (tonos dorado/verde) por los colores, acabado y vinilo del garaje.
-const EDU_TEX_COLOR := "res://assets/cars/edu/color.jpg"
-const EDU_TEX_ORM := "res://assets/cars/edu/orm.jpg"
-const EDU_TEX_NORMAL := "res://assets/cars/edu/normal.png"
-const EDU_SHADER_CODE := """
-shader_type spatial;
-uniform sampler2D tex_color : source_color, filter_linear_mipmap_anisotropic;
-uniform sampler2D tex_orm : hint_default_white, filter_linear_mipmap;
-uniform sampler2D tex_normal : hint_normal, filter_linear_mipmap;
-uniform vec4 body_col : source_color = vec4(1.0, 0.3, 0.2, 1.0);
-uniform vec4 second_col : source_color = vec4(1.0);
-uniform float metal = 0.3;
-uniform float rough = 0.24;
-uniform float flake = 0.0;
-uniform int livery = 0;
-uniform float pearl = 0.0;
-uniform float chameleon = 0.0;
-uniform float glow = 0.0;
-uniform mat4 car_inv;
-varying vec3 cpos;
-float hash3(vec3 p) { return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
-float vnoise(vec3 p) {
-	vec3 i = floor(p);
-	vec3 f = fract(p);
-	f = f * f * (3.0 - 2.0 * f);
-	float a = mix(mix(hash3(i), hash3(i + vec3(1, 0, 0)), f.x), mix(hash3(i + vec3(0, 1, 0)), hash3(i + vec3(1, 1, 0)), f.x), f.y);
-	float b = mix(mix(hash3(i + vec3(0, 0, 1)), hash3(i + vec3(1, 0, 1)), f.x), mix(hash3(i + vec3(0, 1, 1)), hash3(i + vec3(1, 1, 1)), f.x), f.y);
-	return mix(a, b, f.z);
-}
-vec3 rgb2hsv(vec3 c) {
-	vec4 K = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
-	vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g));
-	vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r));
-	float d = q.x - min(q.w, q.y);
-	return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + 1e-10)), d / (q.x + 1e-10), q.x);
-}
-void vertex() {
-	vec3 w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	cpos = (car_inv * vec4(w, 1.0)).xyz;
-}
-void fragment() {
-	vec3 t = texture(tex_color, UV).rgb;
-	vec3 orm = texture(tex_orm, UV).rgb;
-	vec3 tg = pow(t, vec3(1.0 / 2.2));
-	vec3 hsv = rgb2hsv(tg);
-	float paint = smoothstep(0.16, 0.30, hsv.y) * smoothstep(0.12, 0.24, hsv.z)
-		* smoothstep(0.035, 0.055, hsv.x) * (1.0 - smoothstep(0.44, 0.50, hsv.x));
-	float m = 0.0;
-	if (livery == 1) {
-		float ax = abs(cpos.x);
-		m = step(0.06, ax) * step(ax, 0.19);
-	} else if (livery == 2) {
-		m = 1.0 - step(0.62, cpos.y);
-	} else if (livery == 3) {
-		vec3 q = floor(cpos * 5.0);
-		m = mod(q.x + q.y + q.z, 2.0);
-	} else if (livery == 4) {
-		float band = abs((cpos.y - 0.6) + cpos.z * 0.32);
-		m = step(0.38, abs(cpos.x)) * (1.0 - step(0.08, band));
-	} else if (livery == 5) {
-		// Llamas: salen del frente (−Z) y se abren hacia atrás con bordes ondulados
-		float edge = -0.75 + 0.6 * abs(sin(cpos.y * 21.0 + 0.7)) + 0.3 * sin(cpos.y * 47.0 + abs(cpos.x) * 6.0);
-		m = smoothstep(0.03, -0.03, cpos.z - edge);
-	} else if (livery == 6) {
-		// Camuflaje: manchas suaves en dos tonos
-		m = step(0.52, vnoise(cpos * 2.3 + vec3(3.1)));
-	} else if (livery == 7) {
-		// Degradado del frente hacia atrás
-		m = smoothstep(-1.6, 1.6, cpos.z);
-	} else if (livery == 8) {
-		// Capó y techo de fibra de carbono
-		m = step(0.56, cpos.y) * step(abs(cpos.x), 0.55) * step(cpos.z, -0.35);
-	} else if (livery == 9) {
-		// Rayas de tigre
-		m = step(0.55, sin(cpos.z * 14.0 + sin(cpos.y * 9.0) * 2.0 + abs(cpos.x) * 3.0));
-	}
-	float shade = clamp(mix(0.9, hsv.z / 0.7, 0.45), 0.5, 1.2);
-	vec3 base = body_col.rgb;
-	vec3 sec = second_col.rgb;
-	if (livery == 8) {
-		// Tejido de carbono: cuadritos diagonales oscuros
-		vec2 g = floor(vec2(cpos.x + cpos.z, cpos.x - cpos.z) * 18.0);
-		sec = mix(vec3(0.03), vec3(0.13), mod(g.x + g.y, 2.0));
-	}
-	vec3 pc = mix(base, sec, m);
-	float fres = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 1.4);
-	// Camaleón: el color cambia al principal ↔ secundario según el ángulo
-	pc = mix(pc, mix(sec, base, m), clamp(fres * 1.6, 0.0, 1.0) * chameleon);
-	// Perlado: brillo nacarado claro en los bordes
-	pc = mix(pc, pc * 0.6 + vec3(0.42, 0.4, 0.5), fres * pearl);
-	pc *= shade;
-	ALBEDO = mix(t, pc, paint);
-	EMISSION = pc * glow * paint * (0.55 + 0.45 * fres);
-	float n = fract(sin(dot(floor(cpos * 70.0), vec3(12.9898, 78.233, 37.719))) * 43758.5453);
-	METALLIC = mix(orm.b * 0.6, metal, paint);
-	ROUGHNESS = mix(max(orm.g, 0.35), clamp(rough + (n - 0.5) * flake, 0.02, 1.0), paint);
-	NORMAL_MAP = texture(tex_normal, UV).rgb;
-	SPECULAR = 0.5;
-}
-"""
-static var _edu_shader: Shader = null
-var _mat_edu: ShaderMaterial
 
 const STYLE_ROOF_POS: Dictionary = {
 	BodyStyle.SPORT: Vector3(0.0, 1.04, 0.1),
@@ -286,8 +183,20 @@ uniform float metal = 0.3;
 uniform float rough = 0.24;
 uniform float flake = 0.0;
 uniform int livery = 0;
+uniform float pearl = 0.0;
+uniform float chameleon = 0.0;
+uniform float glow = 0.0;
 uniform mat4 car_inv;
 varying vec3 cpos;
+float hash3(vec3 p) { return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
+float vnoise(vec3 p) {
+	vec3 i = floor(p);
+	vec3 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	float a = mix(mix(hash3(i), hash3(i + vec3(1, 0, 0)), f.x), mix(hash3(i + vec3(0, 1, 0)), hash3(i + vec3(1, 1, 0)), f.x), f.y);
+	float b = mix(mix(hash3(i + vec3(0, 0, 1)), hash3(i + vec3(1, 0, 1)), f.x), mix(hash3(i + vec3(0, 1, 1)), hash3(i + vec3(1, 1, 1)), f.x), f.y);
+	return mix(a, b, f.z);
+}
 void vertex() {
 	vec3 w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	cpos = (car_inv * vec4(w, 1.0)).xyz;
@@ -305,8 +214,31 @@ void fragment() {
 	} else if (livery == 4) {
 		float band = abs((cpos.y - 0.6) + cpos.z * 0.32);
 		m = step(0.38, abs(cpos.x)) * (1.0 - step(0.08, band));
+	} else if (livery == 5) {
+		// Llamas: salen del frente (-Z) y se abren hacia atrás con bordes ondulados
+		float edge = -0.75 + 0.6 * abs(sin(cpos.y * 21.0 + 0.7)) + 0.3 * sin(cpos.y * 47.0 + abs(cpos.x) * 6.0);
+		m = smoothstep(0.03, -0.03, cpos.z - edge);
+	} else if (livery == 6) {
+		m = step(0.52, vnoise(cpos * 2.3 + vec3(3.1)));
+	} else if (livery == 7) {
+		m = smoothstep(-1.6, 1.6, cpos.z);
+	} else if (livery == 8) {
+		m = step(0.56, cpos.y) * step(abs(cpos.x), 0.55) * step(cpos.z, -0.35);
+	} else if (livery == 9) {
+		m = step(0.55, sin(cpos.z * 14.0 + sin(cpos.y * 9.0) * 2.0 + abs(cpos.x) * 3.0));
 	}
-	ALBEDO = mix(body_col.rgb, second_col.rgb, m);
+	vec3 base = body_col.rgb;
+	vec3 sec = second_col.rgb;
+	if (livery == 8) {
+		vec2 g = floor(vec2(cpos.x + cpos.z, cpos.x - cpos.z) * 18.0);
+		sec = mix(vec3(0.03), vec3(0.13), mod(g.x + g.y, 2.0));
+	}
+	vec3 pc = mix(base, sec, m);
+	float fres = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 1.4);
+	pc = mix(pc, mix(sec, base, m), clamp(fres * 1.6, 0.0, 1.0) * chameleon);
+	pc = mix(pc, pc * 0.6 + vec3(0.42, 0.4, 0.5), fres * pearl);
+	ALBEDO = pc;
+	EMISSION = pc * glow * (0.55 + 0.45 * fres);
 	METALLIC = metal;
 	float n = fract(sin(dot(floor(cpos * 70.0), vec3(12.9898, 78.233, 37.719))) * 43758.5453);
 	ROUGHNESS = clamp(rough + (n - 0.5) * flake, 0.02, 1.0);
@@ -381,8 +313,6 @@ func _ready() -> void:
 func _process(_delta: float) -> void:
 	if _mat_body_paint:
 		_mat_body_paint.set_shader_parameter("car_inv", global_transform.affine_inverse())
-	if _mat_edu:
-		_mat_edu.set_shader_parameter("car_inv", global_transform.affine_inverse())
 	if roof_accessory == RoofAccessory.SIREN and _siren_red_mat and _siren_blue_mat:
 		var pulse := sin(Time.get_ticks_msec() * 0.014) > 0.0
 		_siren_red_mat.emission_energy_multiplier = 3.2 if pulse else 0.3
@@ -481,17 +411,9 @@ func _apply_colors() -> void:
 		_mat_body_paint.set_shader_parameter("rough", fp2["rough"])
 		_mat_body_paint.set_shader_parameter("flake", fp2["flake"])
 		_mat_body_paint.set_shader_parameter("livery", livery)
-	if _mat_edu:
-		var fp3: Dictionary = FINISH_PRESETS[clampi(paint_finish, 0, FINISH_PRESETS.size() - 1)]
-		_mat_edu.set_shader_parameter("body_col", body_color)
-		_mat_edu.set_shader_parameter("second_col", secondary_color)
-		_mat_edu.set_shader_parameter("metal", fp3["metal"])
-		_mat_edu.set_shader_parameter("rough", fp3["rough"])
-		_mat_edu.set_shader_parameter("flake", fp3["flake"])
-		_mat_edu.set_shader_parameter("livery", livery)
-		_mat_edu.set_shader_parameter("pearl", float(fp3.get("pearl", 0.0)))
-		_mat_edu.set_shader_parameter("chameleon", float(fp3.get("chameleon", 0.0)))
-		_mat_edu.set_shader_parameter("glow", float(fp3.get("glow", 0.0)))
+		_mat_body_paint.set_shader_parameter("pearl", float(fp2.get("pearl", 0.0)))
+		_mat_body_paint.set_shader_parameter("chameleon", float(fp2.get("chameleon", 0.0)))
+		_mat_body_paint.set_shader_parameter("glow", float(fp2.get("glow", 0.0)))
 	if _mat_secondary:
 		_mat_secondary.albedo_color = secondary_color
 	if _mat_neon:
@@ -747,15 +669,6 @@ func _build_car_mesh() -> void:
 		_paint_shader.code = PAINT_SHADER_CODE
 	_mat_body_paint = ShaderMaterial.new()
 	_mat_body_paint.shader = _paint_shader
-	if _edu_shader == null:
-		_edu_shader = Shader.new()
-		_edu_shader.code = EDU_SHADER_CODE
-	_mat_edu = ShaderMaterial.new()
-	_mat_edu.shader = _edu_shader
-	if ResourceLoader.exists(EDU_TEX_COLOR):
-		_mat_edu.set_shader_parameter("tex_color", load(EDU_TEX_COLOR))
-		_mat_edu.set_shader_parameter("tex_orm", load(EDU_TEX_ORM))
-		_mat_edu.set_shader_parameter("tex_normal", load(EDU_TEX_NORMAL))
 	_mat_secondary = _make_mat(secondary_color, 0.28, 0.18)
 	_mat_neon = _make_mat(accent_neon_color, 0.18, 0.08, accent_neon_color, 2.3)
 	_mat_accent_paint = _make_mat(accent_neon_color, 0.26, 0.14)
@@ -1131,9 +1044,7 @@ func _override_glb_materials(node: Node) -> void:
 				if orig == null:
 					continue
 				var mname := orig.resource_name
-				if mname.begins_with("Mat_EduTex"):
-					mi.set_surface_override_material(s_idx, _mat_edu)
-				elif mname.begins_with("Mat_Body"):
+				if mname.begins_with("Mat_Body"):
 					mi.set_surface_override_material(s_idx, _mat_body_paint)
 				elif mname.begins_with("Mat_Accent"):
 					mi.set_surface_override_material(s_idx, _mat_accent_paint)

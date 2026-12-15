@@ -3,13 +3,13 @@
 importer="scene"
 importer_version=1
 type="PackedScene"
-uid="uid://b3gfpmhhe2oiy"
-path="res://.godot/imported/formula_apex_f1.glb-0de66855b8ec9ec4e6d71207a786c3db.scn"
+uid="uid://da75v61crr437"
+path="res://.godot/imported/torre_luces.glb-4888df9722495179af3ff365b415f78c.scn"
 
 [deps]
 
-source_file="res://assets/cars/edu/formula_apex_f1.glb"
-dest_files=["res://.godot/imported/formula_apex_f1.glb-0de66855b8ec9ec4e6d71207a786c3db.scn"]
+source_file="res://assets/props/propio/torre_luces.glb"
+dest_files=["res://.godot/imported/torre_luces.glb-4888df9722495179af3ff365b415f78c.scn"]
 
 [params]
 

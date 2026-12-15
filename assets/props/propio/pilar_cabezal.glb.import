@@ -3,13 +3,13 @@
 importer="scene"
 importer_version=1
 type="PackedScene"
-uid="uid://k4vp6b2qrye0"
-path="res://.godot/imported/muscle_street_v8.glb-008c78d3e4046c3fa720d0a9d2fc2ec2.scn"
+uid="uid://c3ue3l8f8lgh3"
+path="res://.godot/imported/pilar_cabezal.glb-4bb66aff35768a122e99d0e5ace59308.scn"
 
 [deps]
 
-source_file="res://assets/cars/edu/muscle_street_v8.glb"
-dest_files=["res://.godot/imported/muscle_street_v8.glb-008c78d3e4046c3fa720d0a9d2fc2ec2.scn"]
+source_file="res://assets/props/propio/pilar_cabezal.glb"
+dest_files=["res://.godot/imported/pilar_cabezal.glb-4bb66aff35768a122e99d0e5ace59308.scn"]
 
 [params]
 

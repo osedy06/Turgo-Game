@@ -29,6 +29,7 @@ static var feature_log: Array = [] # [muestra inicial, tipo] (para depurar)
 static var fire_rings: Array = [] # [muestra de despegue, muestra de aterrizaje]
 static var boost_pads: Array[int] = [] # muestras con turbo en el piso (antes de una L)
 static var tunnels: Array = [] # [desde, hasta]
+static var ice_ranges: Array = [] # [desde, hasta] tramos congelados (espirales angostas con hielo)
 static var last_samples := PackedVector3Array()
 
 static var _road_mats: Dictionary = {}
@@ -72,6 +73,7 @@ static func generate_centerline(layout: String, length_val: int, rng: RandomNumb
 	fire_rings.clear()
 	boost_pads.clear()
 	tunnels.clear()
+	ice_ranges.clear()
 	if layout == "circuit":
 		for attempt in range(10):
 			var jitter := lerpf(0.62, 0.16, float(attempt) / 9.0)
@@ -162,6 +164,8 @@ static func _sprint_control_points(length_val: int, rng: RandomNumberGenerator, 
 # anterior (salvo que pase muy por encima/debajo).
 const TECH_W := 8.0
 const TECH_NARROW_W := 6.2
+const PROP_DIR := "res://assets/props/propio/"
+const THIN_W := 4.4 # espirales angostas: el carro mide 1,4 m de ancho
 
 
 static func _technical_sprint(length_val: int, rng: RandomNumberGenerator) -> PackedVector3Array:
@@ -178,14 +182,18 @@ static func _technical_sprint(length_val: int, rng: RandomNumberGenerator) -> Pa
 		var rings: Array = []
 		var pads: Array[int] = []
 		var tuns: Array = []
+		var ices: Array = []
+		var thin_spirals := 0
 		while (w["pts"] as PackedVector3Array).size() * SAMPLE_STEP < target and fails < 40:
-			var feats := ["hairpin", "chicane", "ele", "ele", "ele_doble", "sweeper", "narrow", "hill", "jump", "viento", "switchback", "drift", "drift", "hairpin", "espiral", "ele", "tunel"]
+			var feats := ["hairpin", "chicane", "ele", "ele", "ele_doble", "sweeper", "narrow", "hill", "jump", "viento", "switchback", "drift", "drift", "hairpin", "espiral", "ele", "tunel", "espiral_angosta", "espiral_angosta", "espiral_bajada"]
 			var feat: String = feats[rng.randi_range(0, feats.size() - 1)]
 			if feat == "espiral" and (fails > 20 or spirals >= 3):
 				continue
 			if (feat == "jump" or feat == "viento") and jumps >= 7:
 				continue
 			if feat == "tunel" and tuns.size() >= 2:
+				continue
+			if (feat == "espiral_angosta" or feat == "espiral_bajada") and (thin_spirals >= 4 or fails > 25):
 				continue
 			if feat == last_feat and feat != "ele":
 				continue
@@ -236,6 +244,34 @@ static func _technical_sprint(length_val: int, rng: RandomNumberGenerator) -> Pa
 					_t_arc(trial, rng.randf_range(17.0, 20.0), rng.randf_range(385.0, 420.0), side, TECH_W + 0.6, 0.15 if cur_y < 14.0 else -0.15)
 					trial["h"] = float(trial["h"]) - 360.0 * side
 					_t_straight(trial, rng.randi_range(6, 10), TECH_W, 0.0)
+				"espiral_angosta":
+					# Parte 43 (Edu): sube en espiral por una pista delgada y baja por otra espiral
+					# en sentido contrario; a veces congelada para que el carro resbale y se caiga
+					var ia := (trial["pts"] as PackedVector3Array).size()
+					_t_straight(trial, rng.randi_range(5, 8), TECH_W, 0.0)
+					_t_straight(trial, 3, THIN_W + 1.2, 0.0)
+					var r_up := rng.randf_range(14.0, 16.5)
+					_t_arc(trial, r_up, rng.randf_range(370.0, 400.0), side, THIN_W, 0.17)
+					# Puente angosto arriba: separa las dos espirales (no se pisan)
+					_t_straight(trial, rng.randi_range(18, 22), THIN_W, 0.0)
+					_t_arc(trial, rng.randf_range(14.0, 16.5), rng.randf_range(370.0, 400.0), -side, THIN_W, -0.17)
+					_t_straight(trial, 3, THIN_W + 1.2, 0.0)
+					_t_straight(trial, rng.randi_range(4, 6), TECH_W, 0.0)
+					if rng.randf() < 0.45:
+						trial["ice"] = [ia + 9, (trial["pts"] as PackedVector3Array).size() - 6]
+				"espiral_bajada":
+					# Baja en espiral angosta (solo si la pista ya va alta); a veces con hielo
+					var ys1: PackedFloat32Array = trial.get("ys", PackedFloat32Array())
+					var cy := ys1[ys1.size() - 1] if ys1.size() > 0 else 0.0
+					var ib := (trial["pts"] as PackedVector3Array).size()
+					_t_straight(trial, rng.randi_range(5, 8), TECH_W, 0.0)
+					_t_straight(trial, 3, THIN_W + 1.2, 0.0)
+					_t_arc(trial, rng.randf_range(13.5, 16.0), rng.randf_range(370.0, 420.0), side, THIN_W, -0.17 if cy > 14.0 else 0.17)
+					trial["h"] = float(trial["h"]) - 360.0 * side
+					_t_straight(trial, 3, THIN_W + 1.2, 0.0)
+					_t_straight(trial, rng.randi_range(4, 6), TECH_W, 0.0)
+					if rng.randf() < 0.5:
+						trial["ice"] = [ib + 9, (trial["pts"] as PackedVector3Array).size() - 6]
 				"viento":
 					# Salto largo con viento cruzado en ráfagas: hay que apuntar contra el viento
 					var land_w2 := rng.randf_range(5.8, 6.8)
@@ -284,17 +320,20 @@ static func _technical_sprint(length_val: int, rng: RandomNumberGenerator) -> Pa
 					_t_straight(trial, rng.randi_range(3, 5), TECH_W, 0.0)
 					_t_straight(trial, rng.randi_range(8, 12), TECH_W, -rng.randf_range(0.09, 0.14))
 			if _t_clear(trial, (w["pts"] as PackedVector3Array).size()) and absf(float(trial["h"])) < 100.0:
-				for key in ["wind", "ring", "pad", "tunel"]:
+				for key in ["wind", "ring", "pad", "tunel", "ice"]:
 					if trial.has(key):
 						match key:
 							"wind": winds.append(trial[key])
 							"ring": rings.append(trial[key])
 							"pad": pads.append(int(trial[key]))
 							"tunel": tuns.append(trial[key])
+							"ice": ices.append(trial[key])
 						trial.erase(key)
 				feature_log.append([(w["pts"] as PackedVector3Array).size(), feat])
 				if feat == "espiral":
 					spirals += 1
+				if feat == "espiral_angosta" or feat == "espiral_bajada":
+					thin_spirals += 1
 				if feat == "jump" or feat == "viento":
 					jumps += 1
 				w = trial
@@ -357,6 +396,7 @@ static func _technical_sprint(length_val: int, rng: RandomNumberGenerator) -> Pa
 		fire_rings = rings
 		boost_pads = pads
 		tunnels = tuns
+		ice_ranges = ices
 		for wd in winds:
 			var ka: int = wd[0]
 			var kb: int = wd[1]
@@ -646,6 +686,9 @@ static func build_segments(samples: PackedVector3Array, closed_loop: bool, runof
 				_add_fire_ring(pieces, samples, int(r[0]), int(r[1]))
 			for t in tunnels:
 				_add_tunnel(pieces, samples, int(t[0]), int(t[1]))
+			for ic in ice_ranges:
+				_add_ice(pieces, samples, int(ic[0]), int(ic[1]))
+			_add_stands(pieces, samples)
 			for pi in boost_pads:
 				var hp := pieces[clampi(pi / SAMPLES_PER_SEGMENT, 0, pieces.size() - 1)]
 				hp.add_boost_pad(hp.placement_transform.affine_inverse() * samples[pi], 5.0, 3.4)
@@ -744,6 +787,125 @@ static func _add_fire_ring(pieces: Array[TrackPiece], samples: PackedVector3Arra
 	fire.mesh = fm
 	fire.transform = xf
 	h.add_child(fire)
+
+
+static func _add_stands(pieces: Array[TrackPiece], samples: PackedVector3Array) -> void:
+	# Tribunas propias (Blender) con torre de luces a la salida, a mitad y antes de la meta
+	var n := samples.size()
+	var want := [22, n / 2, n - 30]
+	for target in want:
+		var placed := false
+		for tries in range(40):
+			var i := clampi(int(target) + (tries / 2) * (1 if tries % 2 == 0 else -1) * 3, 10, n - 12)
+			if gap_flags.size() == n and gap_flags[i] != 0:
+				continue
+			var f := frame_at(samples, i)
+			for sd in [1.0, -1.0]:
+				var out := f.basis.x * float(sd)
+				var c := samples[i] + out * (width_at(i, n, false) * 0.5 + 9.5)
+				var ok := true
+				for q in range(0, n, 2):
+					if absf(q - i) < 8:
+						continue
+					var d := samples[q] - c
+					if absf(d.y) < 18.0 and Vector2(d.x, d.z).length() < 26.0:
+						ok = false
+						break
+				if not ok:
+					continue
+				var h := _host_for(pieces, i)
+				# Mira hacia la pista: +Z del modelo apunta al centro de la carretera
+				var zb := -out
+				var xb := Vector3.UP.cross(zb).normalized()
+				var bas := Basis(xb, Vector3.UP, zb)
+				var base_y := samples[i].y - 0.7
+				var st := MeshInstance3D.new()
+				st.mesh = ClimbRouteBuilder.glb_mesh(PROP_DIR + "tribuna.glb")
+				st.transform = Transform3D(bas, Vector3(c.x, base_y, c.z))
+				h.add_child(st)
+				var col_m := ClimbRouteBuilder.glb_mesh(PROP_DIR + "pilar_columna.glb")
+				for lx in [-10.0, 0.0, 10.0]:
+					var leg := MeshInstance3D.new()
+					leg.mesh = col_m
+					leg.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+					leg.transform = Transform3D(bas * Basis.from_scale(Vector3(1.0, 60.0, 1.0)), Vector3(c.x, base_y - 60.0, c.z) + xb * lx)
+					h.add_child(leg)
+				var tl := MeshInstance3D.new()
+				tl.mesh = ClimbRouteBuilder.glb_mesh(PROP_DIR + "torre_luces.glb")
+				tl.transform = Transform3D(bas, Vector3(c.x, base_y, c.z) + xb * 16.5 + zb * 1.0)
+				h.add_child(tl)
+				var tleg := MeshInstance3D.new()
+				tleg.mesh = col_m
+				tleg.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				tleg.transform = Transform3D(bas * Basis.from_scale(Vector3(1.3, 60.0, 1.6)), Vector3(c.x, base_y - 60.0, c.z) + xb * 16.5 + zb * 1.0)
+				h.add_child(tleg)
+				placed = true
+				break
+			if placed:
+				break
+
+
+static func _add_ice(pieces: Array[TrackPiece], samples: PackedVector3Array, a: int, b: int) -> void:
+	# Capa de hielo sobre la pista (se ve) y zona que resbala (car_controller: trigger "ice")
+	var n := samples.size()
+	b = mini(b, n - 2)
+	if b - a < 3:
+		return
+	var h := _host_for(pieces, a)
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var area := Area3D.new()
+	area.name = "IceZone"
+	area.collision_layer = 8
+	area.collision_mask = 2
+	area.set_meta("trigger_type", "ice")
+	for q in range(a, b):
+		var f0 := frame_at(samples, q)
+		var f1 := frame_at(samples, q + 1)
+		var w0 := (custom_widths[q] if q < custom_widths.size() else ROAD_WIDTH) * 0.5 - 0.05
+		var w1 := (custom_widths[q + 1] if q + 1 < custom_widths.size() else ROAD_WIDTH) * 0.5 - 0.05
+		var up := Vector3(0.0, 0.035, 0.0)
+		var l0 := samples[q] - f0.basis.x * w0 + up
+		var r0 := samples[q] + f0.basis.x * w0 + up
+		var l1 := samples[q + 1] - f1.basis.x * w1 + up
+		var r1 := samples[q + 1] + f1.basis.x * w1 + up
+		var nrm := (r0 - l0).cross(l1 - l0).normalized()
+		if nrm.y < 0.0:
+			nrm = -nrm
+		st.set_normal(nrm)
+		for v in [l0, l1, r1, l0, r1, r0]:
+			st.set_uv(Vector2((v as Vector3).x, (v as Vector3).z) * 0.25)
+			st.add_vertex(v)
+		var col := CollisionShape3D.new()
+		var box := BoxShape3D.new()
+		box.size = Vector3(w0 * 2.0 + 0.6, 2.2, samples[q].distance_to(samples[q + 1]) + 0.4)
+		col.shape = box
+		col.transform = Transform3D(f0.basis, (samples[q] + samples[q + 1]) * 0.5 + Vector3(0.0, 0.9, 0.0))
+		area.add_child(col)
+	st.index()
+	var mi := MeshInstance3D.new()
+	mi.mesh = st.commit()
+	mi.material_override = _ice_mat()
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	h.add_child(mi)
+	h.add_child(area)
+
+
+static var _ice_m: StandardMaterial3D = null
+
+
+static func _ice_mat() -> StandardMaterial3D:
+	if _ice_m == null:
+		_ice_m = StandardMaterial3D.new()
+		_ice_m.albedo_color = Color(0.72, 0.9, 1.0, 0.82)
+		_ice_m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_ice_m.roughness = 0.04
+		_ice_m.metallic = 0.25
+		_ice_m.emission_enabled = true
+		_ice_m.emission = Color(0.35, 0.6, 0.8)
+		_ice_m.emission_energy_multiplier = 0.25
+		_ice_m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	return _ice_m
 
 
 static func _add_tunnel(pieces: Array[TrackPiece], samples: PackedVector3Array, a: int, b: int) -> void:
@@ -1287,21 +1449,17 @@ static func _build_segment_mesh(p: TrackPiece, samples: PackedVector3Array, radi
 			var fp := frame_at(samples, mid_p)
 			var pil_h := 40.0 + maxf(0.0, fp.origin.y)
 			var top_y := -TrackPiece.ROAD_THICKNESS - 1.5
+			# Pilar propio (Blender): cabezal tipo martillo + columna estirada hasta el agua
 			var cap := MeshInstance3D.new()
-			var capm := BoxMesh.new()
-			capm.size = Vector3(width_at(mid_p, n, closed_loop) * 0.8, 1.1, 2.4)
-			cap.mesh = capm
-			cap.material_override = style_mat("concrete")
-			cap.transform = inv * Transform3D(fp.basis, fp.origin + Vector3(0.0, top_y - 0.55, 0.0))
+			cap.mesh = ClimbRouteBuilder.glb_mesh(PROP_DIR + "pilar_cabezal.glb")
+			var cap_w := width_at(mid_p, n, closed_loop) * 0.8 / 7.0
+			cap.transform = inv * Transform3D(fp.basis * Basis.from_scale(Vector3(cap_w, 1.0, 1.0)), fp.origin + Vector3(0.0, top_y - 1.36, 0.0))
 			cap.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			p.add_child(cap)
 			p._all_meshes.append(cap)
 			var pil := MeshInstance3D.new()
-			var pm2 := BoxMesh.new()
-			pm2.size = Vector3(1.9, pil_h, 1.5)
-			pil.mesh = pm2
-			pil.material_override = style_mat("concrete_dark")
-			pil.transform = inv * Transform3D(fp.basis, fp.origin + Vector3(0.0, top_y - 1.1 - pil_h * 0.5, 0.0))
+			pil.mesh = ClimbRouteBuilder.glb_mesh(PROP_DIR + "pilar_columna.glb")
+			pil.transform = inv * Transform3D(fp.basis * Basis.from_scale(Vector3(1.0, pil_h, 1.0)), fp.origin + Vector3(0.0, top_y - 1.36 - pil_h, 0.0))
 			pil.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			p.add_child(pil)
 			p._all_meshes.append(pil)

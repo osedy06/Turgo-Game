@@ -3,13 +3,13 @@
 importer="scene"
 importer_version=1
 type="PackedScene"
-uid="uid://cstwh82u5jb5w"
-path="res://.godot/imported/offroad_baja_4x4.glb-d791d3b909d18d21933a35acf62973c5.scn"
+uid="uid://b4ermg1dirjvc"
+path="res://.godot/imported/barril.glb-fbc21f5d15fcd7e660859152ff9fe813.scn"
 
 [deps]
 
-source_file="res://assets/cars/edu/offroad_baja_4x4.glb"
-dest_files=["res://.godot/imported/offroad_baja_4x4.glb-d791d3b909d18d21933a35acf62973c5.scn"]
+source_file="res://assets/props/propio/barril.glb"
+dest_files=["res://.godot/imported/barril.glb-fbc21f5d15fcd7e660859152ff9fe813.scn"]
 
 [params]
 

@@ -3,13 +3,13 @@
 importer="scene"
 importer_version=1
 type="PackedScene"
-uid="uid://bqo1knsv8a6wq"
-path="res://.godot/imported/sport_hyper_gt.glb-fd2bbee6fe7239fd975b99ef2fc5b8cf.scn"
+uid="uid://by5xgrut3s5t7"
+path="res://.godot/imported/pilar_columna.glb-26133b25204c91d9654b54966c4e0c7a.scn"
 
 [deps]
 
-source_file="res://assets/cars/edu/sport_hyper_gt.glb"
-dest_files=["res://.godot/imported/sport_hyper_gt.glb-fd2bbee6fe7239fd975b99ef2fc5b8cf.scn"]
+source_file="res://assets/props/propio/pilar_columna.glb"
+dest_files=["res://.godot/imported/pilar_columna.glb-26133b25204c91d9654b54966c4e0c7a.scn"]
 
 [params]
 

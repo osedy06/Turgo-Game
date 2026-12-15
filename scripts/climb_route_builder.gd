@@ -16,7 +16,7 @@ const EDU_SURFACE: Array[int] = [Kind.CONT]
 # Tramos que no se dibujan (vacío): salto con trampolín, hueco entre tablones y escalón
 const NODRAW: Array[int] = [Kind.GAP, Kind.PGAP, Kind.STEPGAP, Kind.DROPGAP, Kind.LIFTGAP, Kind.LOOPGAP]
 const LOOP_R := 8.4
-const LOOP_W := 5.6 # Parte 39: más angosto
+const LOOP_W := 5.0 # Parte 43: más angosto
 const LOOP_SHIFT := 8.8
 const LOOP_LEN := 18.5 # de la entrada del bucle a la salida (TrackPiece.add_loop_360)
 const PLANK_DROP := 0.25 # cada tablón empieza un poco más abajo que donde terminó el anterior
@@ -999,8 +999,8 @@ static func _build_piece_mesh(p: TrackPiece, samples: PackedVector3Array, kinds:
 # carril al lado (saltos o vigas) que llega a la misma esquina.
 const T_HALF := 56.0 # cada torre del campo ocupa como máximo un cuadrado de 92 m
 const FIELD_HALF := 290.0 # el campo entero (varias torres unidas) cabe en 480 m
-const T_PAD_W := 11.5 # plataformas chicas: hay que frenar y girar con precisión
-const T_LANE_W := 3.7 # Parte 39 (Edu): carreteras casi al ras del carro
+const T_PAD_W := 10.0 # plataformas chicas: hay que frenar y girar con precisión
+const T_LANE_W := 3.2 # Parte 43 (Edu): aún más delgadas (el carro mide 1,42 m)
 const T_ALT_OFF := 6.0
 const T_CORNER_R := 9.5
 const T_CLEAR_Y := 7.5 # dos pisos que se tapan deben estar al menos así de separados
@@ -1439,7 +1439,7 @@ static func _tw_run(w: Dictionary, rng: RandomNumberGenerator, t: String, m: int
 			_tw_seg_run(w, maxi(2, m - k), Kind.PLANK, 3.3 - 0.06 * float(d), 0.12)
 		"contenedores":
 			# Cruzar de contenedor en contenedor (Parte 39: más separados y angostos, pasada milimétrica)
-			var cw := 3.0 - 0.04 * float(d)
+			var cw := 2.8 - 0.04 * float(d)
 			_tw_seg_run(w, 3, Kind.RAMP, lw, 0.1)
 			var k2 := 0
 			while k2 + 6 <= m + 4:
@@ -1453,9 +1453,9 @@ static func _tw_run(w: Dictionary, rng: RandomNumberGenerator, t: String, m: int
 			_tw_seg_run(w, 2, Kind.KICK, lw + 0.6, KICK_GRADE)
 			for gy in [0.0, -0.2, -0.3, -0.4, -0.5, -0.6]:
 				_tw_push(w, Kind.GAP, 0.0, gy)
-			_tw_seg_run(w, 6, Kind.CONT, 4.0 - 0.05 * float(d), 0.0)
+			_tw_seg_run(w, 6, Kind.CONT, 3.6 - 0.05 * float(d), 0.0)
 			_tw_push(w, Kind.PGAP, 0.0, -0.5)
-			_tw_seg_run(w, 5, Kind.CONT, 3.4 - 0.05 * float(d), 0.12)
+			_tw_seg_run(w, 5, Kind.CONT, 3.1 - 0.05 * float(d), 0.12)
 			_tw_seg_run(w, 3, Kind.RAMP, lw, 0.1)
 		"vigas_l":
 			# Vigas I con cruces en L: curvas de 90° muy cerradas, sin plataforma
@@ -1482,7 +1482,7 @@ static func _tw_run(w: Dictionary, rng: RandomNumberGenerator, t: String, m: int
 					"amp": mw * 0.5 + 4.2, "period": rng.randf_range(3.2, 4.0) - 0.08 * float(d), "phase": rng.randf() * TAU})
 		"contenedores_diag":
 			# Contenedores en zigzag (Parte 39: más esquinados, 90° en cada punta, cortos y separados)
-			var cw2 := 3.3 - 0.05 * float(d)
+			var cw2 := 3.0 - 0.05 * float(d)
 			_tw_seg_run(w, 4, Kind.RAMP, lw, 0.08)
 			var zz := 1.0 if rng.randf() < 0.5 else -1.0
 			w["heading"] = float(w["heading"]) + 30.0 * zz
@@ -1757,16 +1757,37 @@ const EDU_SIZES := {
 	# versiones livianas (núcleos de las torres y relleno lejano: hay miles)
 	"contenedor_a_lp": Vector3(12.28, 2.6, 2.45), "contenedor_b_lp": Vector3(12.28, 2.6, 2.45),
 	"contenedor_c_lp": Vector3(12.28, 2.6, 2.45), "pila_contenedores": Vector3(6.33, 12.95, 3.17),
+	"prop_torre_luces": Vector3(4.21, 18.2, 2.45), "prop_barril": Vector3(1.34, 0.99, 1.23),
+	"prop_barrera_jersey": Vector3(3.0, 0.87, 0.6),
 	"loop": Vector3(14.43, 12.46, 12.8), "kicker": Vector3(13.81, 7.71, 8.18),
 }
 static var _edu_meshes: Dictionary = {}
+
+
+# Malla de cualquier .glb propio (utilería de assets/props/propio, etc.), con caché
+static var _glb_meshes: Dictionary = {}
+
+
+static func glb_mesh(path: String) -> Mesh:
+	if _glb_meshes.has(path):
+		return _glb_meshes[path]
+	var mesh: Mesh = null
+	var packed := load(path) as PackedScene
+	if packed:
+		var inst := packed.instantiate()
+		var mis := inst.find_children("*", "MeshInstance3D", true, false)
+		if not mis.is_empty():
+			mesh = (mis[0] as MeshInstance3D).mesh
+		inst.free()
+	_glb_meshes[path] = mesh
+	return mesh
 
 
 static func edu_mesh(piece: String) -> Mesh:
 	if _edu_meshes.has(piece):
 		return _edu_meshes[piece]
 	var mesh: Mesh = null
-	var packed := load(EDU_DIR + piece + ".glb") as PackedScene
+	var packed := load(("res://assets/props/propio/" + piece.substr(5) if piece.begins_with("prop_") else EDU_DIR + piece) + ".glb") as PackedScene
 	if packed:
 		var inst := packed.instantiate()
 		var mis := inst.find_children("*", "MeshInstance3D", true, false)
@@ -2043,7 +2064,10 @@ static func build_tower_decor(route: Dictionary, rng: RandomNumberGenerator) -> 
 				if q.y > gy - 2.0 and q.y < gy + 40.0 and Vector2(q.x - hc.x, q.z - hc.z).length() < 16.0:
 					g_free = false
 					break
-			if g_free:
+			if g_free and int(absf(hc.x + hc.z)) % 3 == 0:
+				# Torre de luces propia en vez de grúa (una de cada tres torres)
+				_put(by_piece, "prop_torre_luces", Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(1.6, 1.6, 1.6)), hc + Vector3(0.0, gy, 0.0)))
+			elif g_free:
 				_put(by_piece, "grua", Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(g_sc, g_sc, g_sc)), hc + Vector3(0.0, gy, 0.0)))
 
 	# 5. Loops y rampas flotando entre las torres (como en su imagen)
@@ -2059,7 +2083,18 @@ static func build_tower_decor(route: Dictionary, rng: RandomNumberGenerator) -> 
 			continue
 		var piece: String = ["loop", "kicker", "loop", "plataforma_baranda"][rng.randi_range(0, 3)]
 		var sc5 := edu_scale(piece, 30.0 if piece == "loop" else 14.0)
-		_put(by_piece, piece, Transform3D(Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(sc5, sc5, sc5)), pos))
+		var yaw5 := rng.randf() * TAU
+		_put(by_piece, piece, Transform3D(Basis(Vector3.UP, yaw5).scaled(Vector3(sc5, sc5, sc5)), pos))
+		if piece == "plataforma_baranda":
+			# Utilería propia encima: tambores y barreras de concreto
+			var bp := Basis(Vector3.UP, yaw5)
+			var top5: float = (EDU_SIZES["plataforma_baranda"] as Vector3).y * sc5 * (4.25 / 7.31)
+			for k in range(3):
+				var off := bp * Vector3(rng.randf_range(-4.0, 4.0), 0.0, rng.randf_range(-3.0, 3.0)) * sc5
+				_put(by_piece, "prop_barril", Transform3D(Basis(Vector3.UP, rng.randf() * TAU), pos + off + Vector3(0.0, top5, 0.0)))
+			for k in range(2):
+				var offj := bp * Vector3(-3.0 + 6.0 * float(k), 0.0, -3.2) * sc5
+				_put(by_piece, "prop_barrera_jersey", Transform3D(bp, pos + offj + Vector3(0.0, top5, 0.0)))
 
 	_edu_multimesh(root, by_piece)
 	_tire_stacks(root, route.get("tires", []))

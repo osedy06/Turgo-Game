@@ -3,13 +3,13 @@
 importer="scene"
 importer_version=1
 type="PackedScene"
-uid="uid://ccq1s4jgwbxxw"
-path="res://.godot/imported/muscle_monster_v8.glb-787cf7b3344cdac059e2b7b0bf7e7300.scn"
+uid="uid://onr2jfq0vk7k"
+path="res://.godot/imported/barrera_jersey.glb-1b7185292627bcfd6a1ab70de6cf4175.scn"
 
 [deps]
 
-source_file="res://assets/cars/edu/muscle_monster_v8.glb"
-dest_files=["res://.godot/imported/muscle_monster_v8.glb-787cf7b3344cdac059e2b7b0bf7e7300.scn"]
+source_file="res://assets/props/propio/barrera_jersey.glb"
+dest_files=["res://.godot/imported/barrera_jersey.glb-1b7185292627bcfd6a1ab70de6cf4175.scn"]
 
 [params]
 
