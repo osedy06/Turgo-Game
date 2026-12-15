@@ -2348,10 +2348,31 @@ static func build_tower_decor(route: Dictionary, rng: RandomNumberGenerator) -> 
 		_put(by_piece, "isla_flotante", Transform3D(Basis(Vector3.UP, float(grp[0]) * 1.7).scaled(Vector3(isc, isc, isc)), Vector3(cc.x, top - isz.y * isc, cc.z)))
 		# Arco de roca natural sobre la carretera en algunas islas
 		if (grp as Array).size() >= 6 and int(grp[0]) % 2 == 0:
-			var am: int = grp[(grp as Array).size() / 2]
-			var fa := RaceTrackBuilder.frame_at(samples, am)
-			var ayaw := atan2(-fa.basis.z.x, -fa.basis.z.z) + PI * 0.5
-			_put(by_piece, "arco_roca", Transform3D(Basis(Vector3.UP, ayaw).scaled(Vector3(0.85, 0.9, 0.85)), Vector3(samples[am].x, top - 0.4, samples[am].z)))
+			# Parte 46c (Edu: la carretera atravesaba el arco): solo donde la carretera va
+			# recta y con un arco más ancho (las patas quedan a ~6 m del centro)
+			var am := -1
+			var ga: Array = grp
+			for gk in range(2, ga.size() - 2):
+				var cand: int = ga[gk]
+				var fa0 := RaceTrackBuilder.frame_at(samples, cand)
+				var dfw := -fa0.basis.z
+				dfw.y = 0.0
+				dfw = dfw.normalized()
+				var rgt := Vector3(-dfw.z, 0.0, dfw.x)
+				var straight := true
+				for off in range(-4, 5):
+					var q := clampi(cand + off, 0, samples.size() - 1)
+					if absf((samples[q] - samples[cand]).dot(rgt)) > 0.8:
+						straight = false
+						break
+				if straight:
+					am = cand
+					break
+			if am >= 0:
+				var fa := RaceTrackBuilder.frame_at(samples, am)
+				# El eje X del modelo (donde están las patas) va de lado a lado de la carretera
+				var ayaw := atan2(-fa.basis.z.x, -fa.basis.z.z)
+				_put(by_piece, "arco_roca", Transform3D(Basis(Vector3.UP, ayaw).scaled(Vector3(1.25, 1.1, 0.9)), Vector3(samples[am].x, top - 0.4, samples[am].z)))
 	for grp in groups["dplat"]:
 		var dp0: int = grp[0]
 		var dp1: int = grp[(grp as Array).size() - 1]
