@@ -34,6 +34,9 @@ signal continue_endless_pressed
 signal new_match_pressed
 
 var _top_bar: MarginContainer
+var _center_plate: PanelContainer
+var _center_title: Label
+static var _italic: FontVariation
 var _round_label: Label
 var _pieces_label: Label
 var _weather_label: Label
@@ -366,6 +369,7 @@ func update_top_stats(round_num: int, max_rounds: int, endless: bool, piece_coun
 	_timer_label.text = "%.1fs" % elapsed
 	_timer_label.add_theme_color_override("font_color", Color.WHITE)
 	_progress_bar.value = progress * 100.0
+	_set_center_title("CARRERA", progress)
 
 
 func update_driving_stats(lap_text: String, info_text: String, best_lap_text: String, elapsed: float, progress: float) -> void:
@@ -375,6 +379,7 @@ func update_driving_stats(lap_text: String, info_text: String, best_lap_text: St
 	_timer_label.text = "%.1fs" % elapsed
 	_timer_label.add_theme_color_override("font_color", Color.WHITE)
 	_progress_bar.value = progress * 100.0
+	_set_center_title("CARRERA", progress)
 
 
 func update_parkour_stats(cp_cur: int, cp_total: int, falls: int, elapsed: float, progress: float, cur_m: float = -1.0, top_m: float = 0.0, best_m: float = 0.0) -> void:
@@ -387,8 +392,9 @@ func update_parkour_stats(cp_cur: int, cp_total: int, falls: int, elapsed: float
 		_timer_label.tooltip_text = "Récord de esta partida: %d m" % int(best_m)
 	else:
 		_timer_label.text = "⏱ %.1fs" % elapsed
-	_timer_label.add_theme_color_override("font_color", Color("#f472b6"))
+	_timer_label.add_theme_color_override("font_color", Color("#f9a8d4"))
 	_progress_bar.value = progress * 100.0
+	_set_center_title("PARKOUR", progress)
 
 
 func update_weather_badge(text: String, accent: Color) -> void:
@@ -404,6 +410,7 @@ func update_collapse_stats(alive_count: int, tiles_left: int, lead_score: int, e
 	_timer_label.text = "%.1fs" % elapsed
 	_timer_label.add_theme_color_override("font_color", Color("#ef4444"))
 	_progress_bar.value = clampf((float(tiles_left) / 37.0) * 100.0, 0.0, 100.0)
+	_set_center_title("COLAPSO", -1.0)
 
 
 func update_parking_stats(claimed: int, total_spots: int, lead_score: int, time_left: float, own_mode: bool = false) -> void:
@@ -413,6 +420,7 @@ func update_parking_stats(claimed: int, total_spots: int, lead_score: int, time_
 	_timer_label.text = "⏱ %.1fs" % maxf(0.0, time_left)
 	_timer_label.add_theme_color_override("font_color", Color("#ef4444") if time_left <= 15.0 else Color("#ffd166"))
 	_progress_bar.value = clampf((float(claimed) / float(maxi(1, total_spots))) * 100.0, 0.0, 100.0)
+	_set_center_title("PARQUEO", -1.0)
 
 
 func update_parking_lock(active_spot: ParkingSpot) -> void:
@@ -745,12 +753,13 @@ func _build_ui() -> void:
 	top_hbox.add_theme_constant_override("separation", 12)
 	_top_bar.add_child(top_hbox)
 
-	var menu_btn := _make_action_button("MENÚ", Color("#cbd5e1"))
-	menu_btn.custom_minimum_size = Vector2(82, 40)
+	var menu_btn := _make_action_button("≡  MENÚ", Color("#cbd5e1"))
+	menu_btn.custom_minimum_size = Vector2(110, 44)
+	_style_hud_button(menu_btn, Color("#38bdf8"))
 	menu_btn.pressed.connect(func(): back_to_menu_pressed.emit())
 	top_hbox.add_child(menu_btn)
 
-	var left_pill := _make_pill(Color(0.05, 0.08, 0.14, 0.88), Color("#f59e0b"), 2)
+	var left_pill := _make_hud_plate(Color(0.05, 0.08, 0.14, 0.88), Color("#f59e0b"), 2)
 	top_hbox.add_child(left_pill)
 	var left_row := HBoxContainer.new()
 	left_row.add_theme_constant_override("separation", 16)
@@ -760,41 +769,62 @@ func _build_ui() -> void:
 	left_row.add_child(_round_label)
 	left_row.add_child(_pieces_label)
 
-	var mid_pill := _make_pill(Color(0.05, 0.08, 0.14, 0.88), Color("#f59e0b"), 2)
-	mid_pill.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	top_hbox.add_child(mid_pill)
-	var mid_row := HBoxContainer.new()
-	mid_row.add_theme_constant_override("separation", 12)
-	mid_pill.add_child(mid_row)
+	# Espacio libre: el cartel central va aparte, anclado arriba al centro
+	var mid_space := Control.new()
+	mid_space.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mid_space.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top_hbox.add_child(mid_space)
+	_center_plate = _make_hud_plate(Color(), Color("#22d3ee"), 2, true)
+	_center_plate.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	_center_plate.offset_left = -165
+	_center_plate.offset_right = 165
+	_center_plate.offset_top = 10
+	_center_plate.offset_bottom = 10
+	_center_plate.grow_vertical = Control.GROW_DIRECTION_END
+	_center_plate.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_center_plate)
+	var mid_row := VBoxContainer.new()
+	mid_row.add_theme_constant_override("separation", 0)
+	mid_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	_center_plate.add_child(mid_row)
+	_center_title = _make_label("INICIO", 34, Color("#f1f5f9"))
+	_center_title.add_theme_font_override("font", hud_italic_font())
+	_center_title.add_theme_constant_override("outline_size", 8)
+	_center_title.add_theme_color_override("font_outline_color", Color("#0b1220"))
+	_center_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	mid_row.add_child(_center_title)
 	_progress_bar = ProgressBar.new()
 	_progress_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_progress_bar.custom_minimum_size = Vector2(150, 22)
+	_progress_bar.custom_minimum_size = Vector2(150, 6)
 	_progress_bar.max_value = 100.0
 	_progress_bar.show_percentage = false
 	var bar_bg := StyleBoxFlat.new()
 	bar_bg.bg_color = Color("#1e293b")
-	bar_bg.set_corner_radius_all(8)
+	bar_bg.set_corner_radius_all(3)
 	var bar_fill := StyleBoxFlat.new()
 	bar_fill.bg_color = Color("#00f5d4")
-	bar_fill.set_corner_radius_all(8)
+	bar_fill.set_corner_radius_all(3)
 	_progress_bar.add_theme_stylebox_override("background", bar_bg)
 	_progress_bar.add_theme_stylebox_override("fill", bar_fill)
-	_timer_label = _make_label("0.0s", 17, Color.WHITE)
-	mid_row.add_child(_progress_bar)
+	_timer_label = _make_label("0.0s", 18, Color.WHITE)
+	_timer_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_timer_label.add_theme_constant_override("outline_size", 5)
+	_timer_label.add_theme_color_override("font_outline_color", Color("#0b1220"))
 	mid_row.add_child(_timer_label)
+	mid_row.add_child(_progress_bar)
 
-	var weather_pill := _make_pill(Color(0.05, 0.08, 0.14, 0.88), Color("#fb923c"), 2)
+	var weather_pill := _make_hud_plate(Color(0.05, 0.08, 0.14, 0.88), Color("#fb923c"), 2)
 	top_hbox.add_child(weather_pill)
 	_weather_label = _make_label("🏜️ CAÑÓN DEL DESIERTO", 13, Color("#ffd166"))
 	weather_pill.add_child(_weather_label)
 
-	var right_pill := _make_pill(Color(0.05, 0.08, 0.14, 0.88), Color("#38bdf8"), 2)
+	var right_pill := _make_hud_plate(Color(0.05, 0.08, 0.14, 0.88), Color("#38bdf8"), 2)
 	top_hbox.add_child(right_pill)
 	_score_label = _make_label("LÍDER: 0 pts", 16, Color("#38bdf8"))
 	right_pill.add_child(_score_label)
 
 	# Live 4-Car Leaderboard (Top-Left below bar)
-	_leaderboard_panel = _make_pill(Color(0.06, 0.09, 0.16, 0.84), Color("#334155"), 1)
+	_leaderboard_panel = _make_hud_plate(Color(0.06, 0.09, 0.16, 0.84), Color("#334155"), 1)
 	_leaderboard_panel.set_anchors_preset(Control.PRESET_TOP_LEFT)
 	_leaderboard_panel.offset_left = 18
 	_leaderboard_panel.offset_right = 246
@@ -811,8 +841,8 @@ func _build_ui() -> void:
 	_toast_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	_toast_label.offset_left = -380
 	_toast_label.offset_right = 380
-	_toast_label.offset_top = 76
-	_toast_label.offset_bottom = 126
+	_toast_label.offset_top = 124
+	_toast_label.offset_bottom = 174
 	_toast_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_toast_label.add_theme_font_size_override("font_size", 25)
 	_toast_label.add_theme_constant_override("outline_size", 7)
@@ -835,7 +865,7 @@ func _build_ui() -> void:
 	add_child(_countdown_label)
 
 	# 3. Parking Lock-In Progress Panel (Bottom-Center)
-	_park_panel = _make_pill(Color(0.06, 0.09, 0.16, 0.92), Color("#00f5d4"), 2)
+	_park_panel = _make_hud_plate(Color(0.06, 0.09, 0.16, 0.92), Color("#00f5d4"), 2)
 	_park_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
 	_park_panel.offset_left = -260
 	_park_panel.offset_right = 260
@@ -860,7 +890,7 @@ func _build_ui() -> void:
 	park_vbox.add_child(_park_bar)
 
 	# 4. Race Telemetry Bottom-Right (Cyber-Neon Speedometer!)
-	_race_panel = _make_pill(Color(0.04, 0.08, 0.15, 0.88), Color("#00f5d4"), 2)
+	_race_panel = _make_hud_plate(Color(0.04, 0.08, 0.15, 0.88), Color("#00f5d4"), 2)
 	_race_panel.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
 	_race_panel.offset_left = -470
 	_race_panel.offset_right = -14
@@ -894,7 +924,7 @@ func _build_ui() -> void:
 	add_child(_gauge)
 
 	# 4B. Live race position pill (Bottom-Left)
-	_item_panel = _make_pill(Color(0.06, 0.09, 0.16, 0.88), Color("#a855f7"), 2)
+	_item_panel = _make_hud_plate(Color(0.06, 0.09, 0.16, 0.88), Color("#a855f7"), 2)
 	_item_panel.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	_item_panel.offset_left = 18
 	_item_panel.offset_right = 270
@@ -908,7 +938,7 @@ func _build_ui() -> void:
 	_item_panel.add_child(_item_label)
 
 	# 5. Build Phase Panel (Bottom)
-	_build_panel = _make_pill(Color(0.06, 0.09, 0.16, 0.90), Color("#38bdf8"), 2)
+	_build_panel = _make_hud_plate(Color(0.06, 0.09, 0.16, 0.90), Color("#38bdf8"), 2)
 	_build_panel.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
 	_build_panel.offset_left = 24
 	_build_panel.offset_right = -24
@@ -2343,6 +2373,72 @@ func _make_pill(bg: Color = Color(0.06, 0.09, 0.16, 0.84), border: Color = Color
 	sb.content_margin_bottom = 10
 	pc.add_theme_stylebox_override("panel", sb)
 	return pc
+
+
+func _set_center_title(mode_word: String, progress: float) -> void:
+	# Cartel central: INICIO al arrancar, META al final, si no el nombre del modo
+	if _center_title == null:
+		return
+	var t := mode_word
+	if progress >= 0.0 and progress < 0.03:
+		t = "INICIO"
+	elif progress >= 0.97:
+		t = "META"
+	if _center_title.text != t:
+		_center_title.text = t
+
+
+static func hud_italic_font() -> FontVariation:
+	# Letra cursiva y gruesa para títulos y velocidad (sin archivos de fuente extra)
+	if _italic == null:
+		_italic = FontVariation.new()
+		_italic.base_font = ThemeDB.fallback_font
+		_italic.variation_embolden = 0.9
+		_italic.variation_transform = Transform2D(Vector2(1.0, 0.0), Vector2(0.24, 1.0), Vector2.ZERO)
+	return _italic
+
+
+static func hud_plate_style(accent: Color, big := false) -> StyleBoxFlat:
+	# Placa metálica biselada (esquinas cortadas, inclinada) con brillo del color de acento
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.05, 0.09, 0.15, 0.90)
+	sb.border_color = Color(0.62, 0.68, 0.76, 0.95)
+	sb.set_border_width_all(3)
+	sb.border_width_bottom = 4
+	sb.set_corner_radius_all(14 if big else 10)
+	sb.corner_detail = 1
+	sb.skew = Vector2(0.14, 0.0)
+	sb.shadow_color = Color(accent, 0.55)
+	sb.shadow_size = 7
+	sb.anti_aliasing = true
+	sb.content_margin_left = 22
+	sb.content_margin_right = 22
+	sb.content_margin_top = 8 if big else 9
+	sb.content_margin_bottom = 8 if big else 9
+	return sb
+
+
+func _make_hud_plate(_bg: Color, accent: Color, _w: int = 2, big := false) -> PanelContainer:
+	var pc := PanelContainer.new()
+	var acc := accent if accent.get_luminance() > 0.25 else Color("#38bdf8")
+	pc.add_theme_stylebox_override("panel", hud_plate_style(acc, big))
+	return pc
+
+
+func _style_hud_button(btn: Button, accent: Color) -> void:
+	var n := hud_plate_style(accent)
+	n.content_margin_top = 6
+	n.content_margin_bottom = 6
+	var hv := n.duplicate() as StyleBoxFlat
+	hv.bg_color = Color(0.09, 0.16, 0.26, 0.95)
+	hv.shadow_size = 11
+	btn.add_theme_stylebox_override("normal", n)
+	btn.add_theme_stylebox_override("hover", hv)
+	btn.add_theme_stylebox_override("pressed", hv)
+	btn.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	btn.add_theme_color_override("font_color", Color("#e2e8f0"))
+	btn.add_theme_color_override("font_hover_color", Color.WHITE)
+	btn.add_theme_font_size_override("font_size", 17)
 
 
 func _make_label(text: String, size: int, color: Color) -> Label:

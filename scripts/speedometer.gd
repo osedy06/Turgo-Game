@@ -17,12 +17,14 @@ var nitro := 0.0             # 0..1 (carga del mini-turbo; turbo activo = lleno)
 var follow: CanvasItem       # se muestra solo cuando este panel está visible
 
 var _font: Font
+var _ital: Font
 var _t := 0.0
 var _nitro_shown := 0.0
 
 
 func _ready() -> void:
 	_font = ThemeDB.fallback_font
+	_ital = GameHUD.hud_italic_font()
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 
@@ -66,16 +68,18 @@ func _quad(x: float, y: float, w: float, h: float, base_y: float, col: Color) ->
 		_skew(Vector2(x + w, y), base_y), _skew(Vector2(x, y), base_y)]), col)
 
 
-func _text(s: String, pos: Vector2, fs: int, col: Color, align := HORIZONTAL_ALIGNMENT_LEFT, outline := 0) -> void:
-	var w := _font.get_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+func _text(s: String, pos: Vector2, fs: int, col: Color, align := HORIZONTAL_ALIGNMENT_LEFT, outline := 0, fnt: Font = null) -> void:
+	if fnt == null:
+		fnt = _font
+	var w := fnt.get_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
 	var p := pos
 	if align == HORIZONTAL_ALIGNMENT_CENTER:
 		p.x -= w * 0.5
 	elif align == HORIZONTAL_ALIGNMENT_RIGHT:
 		p.x -= w
 	if outline > 0:
-		draw_string_outline(_font, p, s, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, outline, Color(0.0, 0.05, 0.12, 0.95))
-	draw_string(_font, p, s, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, col)
+		draw_string_outline(fnt, p, s, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, outline, Color(0.0, 0.05, 0.12, 0.95))
+	draw_string(fnt, p, s, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, col)
 
 
 func _draw() -> void:
@@ -153,12 +157,12 @@ func _draw() -> void:
 	var row_y := h - 16.0
 	# Marcha
 	_text("MARCHA", Vector2(54.0, row_y - 28.0), 10, Color("#7dd3fc"))
-	_text(gear_txt, Vector2(54.0, row_y), 28, Color.WHITE, HORIZONTAL_ALIGNMENT_LEFT, 5)
+	_text(gear_txt, Vector2(54.0, row_y), 30, Color("#fbbf24"), HORIZONTAL_ALIGNMENT_LEFT, 5, _ital)
 	# Velocidad
 	var num := "%d" % int(round(speed))
 	var ncol := Color.WHITE if not hot else Color(1.0, 0.85, 0.8)
-	_text(num, Vector2(w * 0.53, row_y + 2.0), 46, ncol, HORIZONTAL_ALIGNMENT_RIGHT, 7)
-	_text("km/h", Vector2(w * 0.53 + 6.0, row_y - 2.0), 15, Color("#7dd3fc"))
+	_text(num, Vector2(w * 0.53, row_y + 2.0), 48, ncol, HORIZONTAL_ALIGNMENT_RIGHT, 7, _ital)
+	_text("KM/H", Vector2(w * 0.53 + 8.0, row_y - 2.0), 16, Color("#7dd3fc"), HORIZONTAL_ALIGNMENT_LEFT, 0, _ital)
 	# Nitro / turbo
 	var nx := w * 0.70
 	var nw := w - 70.0 - nx
