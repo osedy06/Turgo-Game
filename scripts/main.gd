@@ -138,6 +138,7 @@ var collapse_elim_order: Array[CarController] = []
 @onready var car_p1: CarController = $Car
 @onready var cam: GameCamera = $GameCamera
 @onready var hud: GameHUD = $GameHUD
+var _parkour_loading := false
 
 
 func _ready() -> void:
@@ -1591,7 +1592,35 @@ func _start_gta_parkour_mode(cfg: Dictionary = {}) -> void:
 	parkour_route = str(cfg.get("route", parkour_route))
 	if parkour_route == "climb":
 		_parkour_best_m = 0.0
-		parkour_total_checkpoints = track_manager.build_extreme_climb(active_season)
+		if DisplayServer.get_name() != "headless":
+			# Parte 46: la torre tarda en armarse; se genera en otro hilo con pantalla de carga
+			if _parkour_loading:
+				return
+			_parkour_loading = true
+			_set_all_controls(false)
+			var ls := LoadingScreen.create("Armando el Parkour…")
+			add_child(ls)
+			var rng := TrackManager.climb_rng(active_season)
+			var diff := ClimbRouteBuilder.difficulty_for_theme(active_season)
+			ClimbRouteBuilder.gen_progress = 0.0
+			var th := Thread.new()
+			th.start(func() -> Dictionary: return ClimbRouteBuilder.generate(rng, diff))
+			while th.is_alive():
+				ls.set_progress(ClimbRouteBuilder.gen_progress * 0.85)
+				await get_tree().process_frame
+			var route: Dictionary = th.wait_to_finish()
+			ls.set_title("Colocando obstáculos…")
+			ls.set_progress(0.9)
+			for _k in range(3):
+				await get_tree().process_frame
+			parkour_total_checkpoints = track_manager.build_extreme_climb(active_season, 0, route, rng)
+			ls.set_progress(1.0)
+			for _k in range(20):
+				await get_tree().process_frame
+			ls.queue_free()
+			_parkour_loading = false
+		else:
+			parkour_total_checkpoints = track_manager.build_extreme_climb(active_season)
 		hud.show_toast("🧗 ASCENSO MORTAL · %s · %d CP · Sin barandas: ¡no mires abajo!" % [weather.get_season_badge_text(), parkour_total_checkpoints], Color("#f472b6"))
 	else:
 		track_manager.climb_top_y = 0.0

@@ -134,25 +134,23 @@ def arco_roca():
 
 def cubo_cristal():
     reset()
-    vidrio = mat("VidrioCubo", (0.55, 0.85, 1.0), 0.05, 0.2, 0.25)
-    vidrio.node_tree.nodes["Principled BSDF"].inputs["Alpha"].default_value = 0.28
+    vidrio = mat("VidrioCubo", (0.55, 0.85, 1.0), 0.05, 0.2)
+    vidrio.node_tree.nodes["Principled BSDF"].inputs["Alpha"].default_value = 0.12
     vidrio.blend_method = "BLEND"
     vidrio.use_backface_culling = False
-    neon = mat("NeonCubo", (0.2, 1.0, 0.9), 0.3, 0.0, 3.0)
-    neon2 = mat("NeonCubo2", (1.0, 0.3, 0.9), 0.3, 0.0, 3.0)
+    neon = mat("NeonCubo", (0.2, 1.0, 0.9), 0.3, 0.0, 0.9)
+    neon2 = mat("NeonCubo2", (1.0, 0.3, 0.9), 0.3, 0.0, 0.9)
     e = 0.06
     for x in (-0.5, 0.5):
         for y in (-0.5, 0.5):
             box((x, y, 0.5), (e, e, 1.0), neon, 0.0)
         box((x, 0, 1.0), (e, 1.0, e), neon2, 0.0)
-        box((x, 0, 0.0), (e, 1.0, e), neon2, 0.0)
     for y in (-0.5, 0.5):
         box((0, y, 1.0), (1.0, e, e), neon, 0.0)
-        box((0, y, 0.0), (1.0, e, e), neon, 0.0)
-    # paredes laterales y techo de cristal (los lados del cubo que cruzan la ruta quedan abiertos)
+    # Paredes laterales de cristal muy claro, sin techo y sin brillo (Edu: el brillo tapaba
+    # la carretera); solo las aristas tienen neón suave
     box((0, -0.5, 0.5), (1.0, 0.01, 1.0), vidrio, 0.0)
     box((0, 0.5, 0.5), (1.0, 0.01, 1.0), vidrio, 0.0)
-    box((0, 0, 1.0), (1.0, 1.0, 0.01), vidrio, 0.0)
     finish("cubo_cristal")
 
 

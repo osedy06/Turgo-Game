@@ -866,6 +866,11 @@ static func _build_piece_mesh(p: TrackPiece, samples: PackedVector3Array, kinds:
 		if absf(bk1) > 0.001:
 			lr1 = lr1 * cos(bk1) - lup * sin(bk1)
 		var tag := str(_cur_tags.get(i, ""))
+		# Parte 46 (Edu: el carro quedaba colgando al lado del contenedor): el piso invisible
+		# de un contenedor no se ensancha hacia la plataforma siguiente; mide lo mismo que el
+		# contenedor que se ve
+		if kinds[i] == Kind.CONT or tag in ["bloque", "disco"]:
+			w1 = w0
 		var l0 := c0 - lr0 * w0
 		var l1 := c1 - lr1 * w1
 		var rr0 := c0 + lr0 * w0
@@ -1056,6 +1061,7 @@ static func generate_tower(rng: RandomNumberGenerator, difficulty: int) -> Dicti
 	var hub_goal := rng.randi_range(5, 8)
 	var hubs: Array = []
 	while (w["samples"] as PackedVector3Array)[(w["samples"] as PackedVector3Array).size() - 1].y < target_h and iters < 6000:
+		gen_progress = maxf(gen_progress, clampf((w["samples"] as PackedVector3Array)[(w["samples"] as PackedVector3Array).size() - 1].y / target_h, 0.0, 0.99))
 		iters += 1
 		if stall >= 24:
 			if history.is_empty():
@@ -1496,9 +1502,14 @@ static func _tw_run(w: Dictionary, rng: RandomNumberGenerator, t: String, m: int
 			for gy in [0.0, -0.2, -0.3, -0.4, -0.4, -0.4, -0.4, -0.4, -0.5, -0.5]:
 				_tw_push(w, Kind.GAP, 0.0, gy)
 			_tw_seg_run(w, 6, Kind.CONT, 3.6 - 0.05 * float(d), 0.0)
-			_tw_push(w, Kind.PGAP, 0.0, -0.3)
-			_tw_push(w, Kind.PGAP, 0.0, -0.3)
-			_tw_seg_run(w, 5, Kind.CONT, 3.1 - 0.05 * float(d), 0.12)
+			# Parte 46 (Edu: "más containers para saltar entre ellos, 4 o 5"): cadena de
+			# contenedores separados por 4 m de vacío, cada uno un poco más abajo; se pasan con velocidad o con el mini-salto
+			var ncs := rng.randi_range(3, 4)
+			for q in range(ncs):
+				_tw_push(w, Kind.PGAP, 0.0, -0.4)
+				_tw_push(w, Kind.PGAP, 0.0, -0.4)
+				var cwq := 3.3 - 0.05 * float(d) - 0.1 * float(q % 2)
+				_tw_seg_run(w, 4, Kind.CONT, cwq, 0.04)
 			_tw_seg_run(w, 3, Kind.RAMP, lw, 0.1)
 		"vigas_l":
 			# Vigas I con cruces en L: curvas de 90° muy cerradas, sin plataforma
@@ -1689,9 +1700,9 @@ static func _tw_run(w: Dictionary, rng: RandomNumberGenerator, t: String, m: int
 				w["tag_now"] = ""
 				if q == nbk - 1:
 					break
-				var how := rng.randi_range(0, 2)
-				if how == 1 and last_how == 1:
-					how = 0 # dos escalones seguidos no dan tiempo al mini-salto
+				# Parte 46b (Edu se quedó trabado contra un bloque más alto): ya no hay bloques
+				# más altos que haya que subir con el mini-salto; se baja o se salta con trampolín
+				var how := 0 if rng.randf() < 0.45 else 2
 				last_how = how
 				if how == 0:
 					_tw_push(w, Kind.GAP, 0.0, -0.7)
@@ -1981,6 +1992,8 @@ const CONTAINER_COLORS: Array[Color] = [Color("#dc2626"), Color("#2563eb"), Colo
 
 # ---- Piezas 3D propias del parkour (assets/parkour/propio, hechas con
 #      assets/blender/build_parkour_propio.py; en metros, origen abajo, largo en x) ----
+# Avance de la generación (0..1) para la pantalla de carga (se lee desde el hilo principal)
+static var gen_progress := 0.0
 # Solo para pruebas: si no está vacío, el generador elige tramos solo de esta lista
 static var debug_types: Array = []
 const EDU_DIR := "res://assets/parkour/propio/"

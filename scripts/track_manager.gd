@@ -520,11 +520,17 @@ func _restyle_drive_endpiece(piece: TrackPiece, length: float) -> void:
 	RaceTrackBuilder.custom_widths = saved
 
 
-func build_extreme_climb(theme_id: String, seed_val: int = 0) -> int:
-	# Parkour extremo "Ascenso mortal" (ver ClimbRouteBuilder). Devuelve el número de checkpoints.
-	RaceTrackBuilder.theme = ""
+static func climb_rng(theme_id: String, seed_val: int = 0) -> RandomNumberGenerator:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_val if seed_val != 0 else 91300 + abs(theme_id.hash() % 997)
+	return rng
+
+
+func build_extreme_climb(theme_id: String, seed_val: int = 0, pre_route: Dictionary = {}, pre_rng: RandomNumberGenerator = null) -> int:
+	# Parkour extremo "Ascenso mortal" (ver ClimbRouteBuilder). Devuelve el número de checkpoints.
+	# pre_route/pre_rng: ruta ya generada en otro hilo (pantalla de carga, Parte 46)
+	RaceTrackBuilder.theme = ""
+	var rng := pre_rng if pre_rng != null else climb_rng(theme_id, seed_val)
 	clear_all()
 	start_piece = TrackCatalog.create_piece("start")
 	start_piece.placement_transform = Transform3D.IDENTITY
@@ -532,7 +538,7 @@ func build_extreme_climb(theme_id: String, seed_val: int = 0) -> int:
 	_pieces_root.add_child(start_piece)
 	placed_pieces.append(start_piece)
 
-	var route := ClimbRouteBuilder.generate(rng, ClimbRouteBuilder.difficulty_for_theme(theme_id))
+	var route := pre_route if not pre_route.is_empty() else ClimbRouteBuilder.generate(rng, ClimbRouteBuilder.difficulty_for_theme(theme_id))
 	tower_scenery = bool(route.get("tower", false))
 	if tower_scenery:
 		var decor := ClimbRouteBuilder.build_tower_decor(route, rng)

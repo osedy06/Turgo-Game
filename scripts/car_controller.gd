@@ -613,7 +613,10 @@ func _physics_process(delta: float) -> void:
 				edge = _loop_half_w + 0.12
 				stall_v = 8.0
 				_loop_lat_v = move_toward(_loop_lat_v, -loop_steer * 3.6, 7.0 * delta)
-				_loop_lat += (_loop_lat_v + _loop_drift_dir * 2.0 * absf(sin(_loop_angle))) * delta
+				# Parte 46b (Edu: "sigue pasándose solo"): el empuje de lado es más fuerte y cambia
+				# de sentido a mitad del bucle; sin volante el carro se sale siempre
+				var push := _loop_drift_dir * (3.4 * absf(sin(_loop_angle)) + 2.2 * sin(_loop_angle * 2.0 + 0.6))
+				_loop_lat += (_loop_lat_v + push) * delta
 			else:
 				_loop_lat -= loop_steer * 5.2 * delta
 			var grav_tang := -sin(_loop_angle) * grav_k
@@ -965,8 +968,10 @@ func _wall_ride_step(delta: float) -> void:
 	# Volante: sube/baja por la pared. Gravedad: si vas lento te resbalas hacia abajo
 	var target_sv := -st * 3.6 * acr_sign
 	_wall_sv = move_toward(_wall_sv, target_sv, 8.0 * delta)
-	var need := 15.0
-	var slide := sin(b) * (0.9 + maxf(0.0, need - _wall_speed) * 0.55)
+	# Parte 46b (Edu: "se hace solo"): la pared siempre te jala hacia abajo; sin volante
+	# te sales por la orilla de abajo antes de terminar la media vuelta
+	var need := 16.0
+	var slide := sin(b) * (2.6 + maxf(0.0, need - _wall_speed) * 0.6)
 	_wall_s += (_wall_sv - slide) * delta
 	_wall_phi += (_wall_speed / maxf(4.0, _wall_r)) * delta
 	var half := _wall_w * 0.5
