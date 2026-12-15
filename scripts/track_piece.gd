@@ -958,6 +958,84 @@ func add_loop_360(radius: float = 8.4, width: float = 7.4, side_shift: float = 8
 	exit_transform = Transform3D(Basis.IDENTITY, Vector3(side_shift, 0.0, z_ex1))
 
 
+# ---- Parte 46 (Edu: "una curva que se pase a 90°"): pared vertical en U ----
+# Media vuelta de radio r: el piso se va inclinando hasta quedar vertical (90°) y se maneja
+# por la pared; al final vuelve a quedar plano. Origen = entrada, mirando a -Z.
+# s = posición a lo ancho (centro 0); side = 1 gira a la derecha, -1 a la izquierda.
+static func wall_bank(phi: float) -> float:
+	var ramp := 0.55
+	var t := minf(clampf(phi / ramp, 0.0, 1.0), clampf((PI - phi) / ramp, 0.0, 1.0))
+	return deg_to_rad(90.0) * t * t * (3.0 - 2.0 * t)
+
+
+static func eval_wall_frame(phi: float, r: float, side: float) -> Dictionary:
+	var c := Vector3(side * r, 0.0, 0.0)
+	var o := Vector3(-side * cos(phi), 0.0, -sin(phi))
+	var pos := c + o * r
+	var fwd := Vector3(side * sin(phi), 0.0, -cos(phi)).normalized()
+	var b := wall_bank(phi)
+	var d := (o * cos(b) + Vector3.UP * sin(b)).normalized()
+	var up_n := (Vector3.UP * cos(b) - o * sin(b)).normalized()
+	return {"pos": pos, "forward": fwd, "up": up_n, "across": d, "bank": b}
+
+
+func add_wall_ride(r: float, width: float, side: float, segments: int = 48) -> void:
+	var hw := width * 0.5
+	var thick := 0.45
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var stc := SurfaceTool.new()
+	stc.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i in range(segments):
+		var f0 := eval_wall_frame(PI * float(i) / float(segments), r, side)
+		var f1 := eval_wall_frame(PI * float(i + 1) / float(segments), r, side)
+		var a0: Vector3 = f0["pos"] - f0["across"] * hw
+		var b0: Vector3 = f0["pos"] + f0["across"] * hw
+		var a1: Vector3 = f1["pos"] - f1["across"] * hw
+		var b1: Vector3 = f1["pos"] + f1["across"] * hw
+		var u0: Vector3 = f0["up"]
+		var u1: Vector3 = f1["up"]
+		var um := (u0 + u1).normalized()
+		_add_quad_cw(st, a0, a1, b1, b0, um)
+		_add_quad_cw(st, b0 - u0 * thick, b1 - u1 * thick, a1 - u1 * thick, a0 - u0 * thick, -um)
+		# Bordillos rojo/blanco en las dos orillas
+		var stb := stc
+		for e in [[a0, a1, -1.0], [b0, b1, 1.0]]:
+			var acr0: Vector3 = f0["across"] * float(e[2])
+			var acr1: Vector3 = f1["across"] * float(e[2])
+			var p0: Vector3 = e[0]
+			var p1: Vector3 = e[1]
+			_add_quad_cw(stb, p0, p1, p1 + u1 * 0.18 + acr1 * 0.05, p0 + u0 * 0.18 + acr0 * 0.05, um)
+			_add_quad_cw(stb, p0 + u0 * 0.18 + acr0 * 0.05, p1 + u1 * 0.18 + acr1 * 0.05, p1 + acr1 * 0.4 - u1 * thick, p0 + acr0 * 0.4 - u0 * thick, acr0)
+		# Costillas de acero por detrás de la pared cada 4 tramos
+		if i % 4 == 0:
+			var back: Vector3 = f0["pos"] - u0 * (thick + 0.05)
+			var col := MeshInstance3D.new()
+			var cm := BoxMesh.new()
+			cm.size = Vector3(0.35, width + 0.6, 0.35)
+			col.mesh = cm
+			col.material_override = mat_truss()
+			col.transform = Transform3D(Basis(u0.cross(f0["across"]).normalized(), f0["across"], u0), back - u0 * 0.2)
+			add_child(col)
+			register_mesh(col)
+	var mi := MeshInstance3D.new()
+	mi.mesh = st.commit()
+	mi.material_override = mat_asphalt()
+	add_child(mi)
+	register_mesh(mi)
+	var mc := MeshInstance3D.new()
+	mc.mesh = stc.commit()
+	mc.material_override = mat_hw_orange()
+	add_child(mc)
+	register_mesh(mc)
+	var trig := add_trigger_area(Vector3(0.0, 1.3, 0.6), Vector3(width + 1.0, 2.8, 2.4), "wall_ride")
+	trig.set_meta("wall_piece", self)
+	trig.set_meta("wall_r", r)
+	trig.set_meta("wall_w", width)
+	trig.set_meta("wall_side", side)
+	exit_transform = Transform3D(Basis(Vector3.UP, PI), Vector3(2.0 * side * r, 0.0, 0.0))
+
+
 func add_checkpoint_beacon(pos: Vector3, cp_index: int, piece_index: int = -1) -> void:
 	# Iconic GTA V glowing yellow/cyan vertical checkpoint cylinder + floating chevron
 	var beam := MeshInstance3D.new()

@@ -163,6 +163,17 @@ const TIP_PTS: Array[Vector3] = [Vector3(0.0, 0.0, 0.0), Vector3(-0.42, 0.0, -0.
 var _loop_half_w := 3.7
 var _loop_drift_dir := 1.0
 var _loop_lat_v := 0.0
+# Pared a 90° (Parte 46): se maneja por una pared vertical en U
+var _wall_active := false
+var _wall_piece: TrackPiece = null
+var _wall_phi := 0.0
+var _wall_s := 0.0
+var _wall_sv := 0.0
+var _wall_speed := 0.0
+var _wall_r := 12.0
+var _wall_w := 6.0
+var _wall_side := 1.0
+var _wall_cool := 0.0
 var _portal_cooldown: float = 0.0
 var _bounce_wall_cooldown: float = 0.0
 var _hop_cooldown: float = 0.0
@@ -387,6 +398,8 @@ func _reset_motion_state(t: Transform3D) -> void:
 	_loop_piece = null
 	_loop_angle = 0.0
 	_loop_cooldown = 0.0
+	_wall_active = false
+	_wall_piece = null
 	_portal_cooldown = 0.0
 	_bounce_wall_cooldown = 0.0
 	_hop_cooldown = 0.0
@@ -460,7 +473,7 @@ func apply_knockback(push_vec: Vector3) -> void:
 
 func try_mini_hop() -> bool:
 	# Hydraulic mini-hop ([Shift] / [F]): jump logs, small gaps & add extra reach on stunts!
-	if _hop_cooldown > 0.0 or _loop_active or has_fallen or has_finished:
+	if _hop_cooldown > 0.0 or _loop_active or _wall_active or has_fallen or has_finished:
 		return false
 	if not is_on_floor() and _coyote_timer <= 0.0:
 		return false
@@ -555,6 +568,14 @@ func _physics_process(delta: float) -> void:
 		_respawn_grace_timer = maxf(0.0, _respawn_grace_timer - delta)
 
 	# Manual Player-Controlled 360° Vertical Loop (NO auto-boost! Hold throttle & keep centered!)
+	if _wall_cool > 0.0:
+		_wall_cool = maxf(0.0, _wall_cool - delta)
+	if _wall_active:
+		if not is_instance_valid(_wall_piece):
+			_wall_active = false
+		else:
+			_wall_ride_step(delta)
+			return
 	if _loop_active:
 		if not is_instance_valid(_loop_piece):
 			_loop_active = false
@@ -584,12 +605,15 @@ func _physics_process(delta: float) -> void:
 				# pierde velocidad enseguida y se cae arriba; el volante mueve el carro de lado y la
 				# inercia lateral con la que entraste se mantiene (hay que corregirla). Solo se cae
 				# por el borde cuando el centro del carro ya pasó la orilla (no por rozarla).
-				grav_k = 21.0
-				drive_k = 0.7
+				# Parte 46 (Edu: "lo sigue pasando en automático"): el motor casi no empuja dentro
+				# del bucle; lo pasa la velocidad con la que llegas (~70 km/h o más y acelerando).
+				# Además el carro se va de lado y hay que corregir con el volante.
+				grav_k = 24.0
+				drive_k = 0.35
 				edge = _loop_half_w + 0.12
-				stall_v = 9.5
+				stall_v = 8.0
 				_loop_lat_v = move_toward(_loop_lat_v, -loop_steer * 3.6, 7.0 * delta)
-				_loop_lat += (_loop_lat_v + _loop_drift_dir * 0.5 * absf(sin(_loop_angle))) * delta
+				_loop_lat += (_loop_lat_v + _loop_drift_dir * 2.0 * absf(sin(_loop_angle))) * delta
 			else:
 				_loop_lat -= loop_steer * 5.2 * delta
 			var grav_tang := -sin(_loop_angle) * grav_k
@@ -827,7 +851,9 @@ func _physics_process(delta: float) -> void:
 			var slope_fwd := (forward - fn * forward.dot(fn)).normalized()
 			if slope_fwd.y > 0.28 and absf(local_fn.x) < 0.24:
 				_was_on_ramp = true
-				_last_ramp_vy = slope_fwd.y * fwd_speed * 1.25
+				# Rampas curvas (Parte 46): se queda con el tramo más empinado aunque el piso
+				# se lea un instante más plano en el quiebre a alta velocidad
+				_last_ramp_vy = maxf(_last_ramp_vy if _was_on_ramp else 0.0, slope_fwd.y * fwd_speed * 1.25)
 				_ramp_latch = 0.12
 			elif _ramp_latch <= 0.0:
 				_was_on_ramp = false
@@ -881,7 +907,7 @@ func _physics_process(delta: float) -> void:
 	_update_visuals(delta, fwd_speed, lat_speed)
 
 	var dynamic_fall_y := minf(fall_y_threshold, last_grounded_y - 10.5) if last_grounded_y <= 2.0 else (last_grounded_y - 10.5)
-	if not _loop_active and global_position.y < dynamic_fall_y and not has_fallen:
+	if not _loop_active and not _wall_active and global_position.y < dynamic_fall_y and not has_fallen:
 		has_fallen = true
 		controls_enabled = false
 		visible = false
@@ -911,9 +937,81 @@ func _apply_lift(lz: Dictionary, delta: float) -> void:
 	last_grounded_y = maxf(last_grounded_y, global_position.y - 2.0)
 
 
+func _wall_ride_step(delta: float) -> void:
+	# Velocidad: solo el acelerador empuja; en la pared hay que ir rápido o te resbalas y caes
+	var thr := 0.0
+	var st := 0.0
+	if controls_enabled:
+		match control_type:
+			ControlType.PLAYER_1, ControlType.PLAYER_2:
+				var pre := _input_prefix()
+				thr = Input.get_axis(pre + "brake", pre + "accelerate")
+				st = Input.get_axis(pre + "steer_right", pre + "steer_left")
+			ControlType.BOT:
+				thr = 1.0
+	var f := TrackPiece.eval_wall_frame(clampf(_wall_phi, 0.0, PI), _wall_r, _wall_side)
+	var b: float = f["bank"]
+	var fwd: Vector3 = f["forward"]
+	var up_n: Vector3 = f["up"]
+	var across: Vector3 = f["across"]
+	var right_v := fwd.cross(up_n).normalized()
+	var acr_sign := signf(across.dot(right_v))
+	if control_type == ControlType.BOT:
+		st = clampf((_wall_s * 0.9 + _wall_sv * 0.35) * acr_sign, -1.0, 1.0)
+	var acc := thr * acceleration * 0.75
+	if absf(thr) < 0.05:
+		acc = -7.0
+	_wall_speed = clampf(_wall_speed + acc * delta, 0.0, boost_max_speed * 1.05)
+	# Volante: sube/baja por la pared. Gravedad: si vas lento te resbalas hacia abajo
+	var target_sv := -st * 3.6 * acr_sign
+	_wall_sv = move_toward(_wall_sv, target_sv, 8.0 * delta)
+	var need := 15.0
+	var slide := sin(b) * (0.9 + maxf(0.0, need - _wall_speed) * 0.55)
+	_wall_s += (_wall_sv - slide) * delta
+	_wall_phi += (_wall_speed / maxf(4.0, _wall_r)) * delta
+	var half := _wall_w * 0.5
+	var off_edge := absf(_wall_s) > half + 0.12
+	var too_slow := b > deg_to_rad(40.0) and _wall_speed < 7.0
+	if off_edge or too_slow:
+		var w_fwd: Vector3 = (_wall_piece.global_transform.basis * fwd).normalized()
+		var w_up: Vector3 = (_wall_piece.global_transform.basis * up_n).normalized()
+		_wall_active = false
+		_wall_piece = null
+		_wall_cool = 0.8
+		rotation.x = 0.0
+		rotation.z = 0.0
+		velocity = w_fwd * _wall_speed + w_up * 2.0 + Vector3(0.0, -2.0, 0.0)
+		return
+	if _wall_phi >= PI:
+		var ex: Dictionary = TrackPiece.eval_wall_frame(PI, _wall_r, _wall_side)
+		var exit_local: Vector3 = ex["pos"] + (ex["across"] as Vector3) * _wall_s + Vector3(0.0, 0.7, 0.0)
+		var exit_basis := (_wall_piece.global_transform.basis * Basis(Vector3.UP, PI)).orthonormalized()
+		global_transform = Transform3D(exit_basis, _wall_piece.global_transform * exit_local)
+		velocity = (-exit_basis.z) * maxf(_wall_speed, 8.0)
+		last_grounded_y = global_position.y
+		_wall_active = false
+		_wall_piece = null
+		# Corto: en las 3 paredes seguidas la siguiente llega en medio segundo
+		_wall_cool = 0.2
+		_sync_bot_waypoint_ahead()
+		return
+	var lp: Vector3 = (f["pos"] as Vector3) + across * _wall_s + up_n * 0.55
+	var lb := Basis(right_v, up_n, -fwd)
+	var wb := (_wall_piece.global_transform.basis * lb).orthonormalized()
+	global_transform = Transform3D(wb, _wall_piece.global_transform * lp)
+	velocity = (-wb.z) * _wall_speed
+	last_grounded_y = maxf(last_grounded_y, global_position.y - 4.0)
+	current_speed_kmh = _wall_speed * 4.2
+	if is_instance_valid(car_visual):
+		car_visual.reset_tilt()
+		car_visual.ground_roll = 0.0
+		car_visual.set_wheel_visuals(st * 0.35, -_wall_speed * delta * 2.8)
+		car_visual.set_effects(thr < -0.1, boost_timer > 0.0)
+
+
 func _apply_edge_tip(delta: float, on_floor: bool) -> void:
 	_tip_timer = maxf(0.0, _tip_timer - delta)
-	if on_floor and not _loop_active and not has_fallen:
+	if on_floor and not _loop_active and not _wall_active and not has_fallen:
 		var space := get_world_3d().direct_space_state
 		var hit: Array[bool] = []
 		for lp in TIP_PTS:
@@ -1367,6 +1465,25 @@ func _on_trigger_area_entered(area: Area3D) -> void:
 			is_on_ice = _ice_overlap_count > 0
 		"finish":
 			_on_finish_line()
+		"wall_ride":
+			if not _wall_active and _wall_cool <= 0.0 and area.has_meta("wall_piece"):
+				var wp: TrackPiece = area.get_meta("wall_piece")
+				if is_instance_valid(wp):
+					var pf := -wp.global_transform.basis.z
+					pf.y = 0.0
+					var cf := -global_transform.basis.z
+					cf.y = 0.0
+					if pf.normalized().dot(cf.normalized()) > 0.3:
+						_wall_piece = wp
+						_wall_r = float(area.get_meta("wall_r"))
+						_wall_w = float(area.get_meta("wall_w"))
+						_wall_side = float(area.get_meta("wall_side"))
+						var lpw := wp.global_transform.inverse() * global_position
+						_wall_s = clampf(-lpw.x * _wall_side, -_wall_w * 0.5, _wall_w * 0.5)
+						_wall_sv = 0.0
+						_wall_phi = 0.0
+						_wall_speed = Vector2(velocity.x, velocity.z).length()
+						_wall_active = true
 		"loop_360":
 			if not _loop_active and _loop_cooldown <= 0.0 and area.has_meta("loop_piece"):
 				var lp: TrackPiece = area.get_meta("loop_piece")

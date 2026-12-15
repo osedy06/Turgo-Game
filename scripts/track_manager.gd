@@ -553,6 +553,8 @@ func build_extreme_climb(theme_id: String, seed_val: int = 0) -> int:
 		for info in route["movers"]:
 			if str(info.get("kind", "")) == "pendulo":
 				mv_root.add_child(WreckingBall.create(info))
+			elif str(info.get("kind", "")) in ["rejilla", "cristal"]:
+				mv_root.add_child(FallingGrate.create(info))
 			else:
 				mv_root.add_child(MovingContainer.create(info))
 	# Bucles verticales (pieza 19 del kit) y tubos cerrados (pieza 16)
@@ -567,6 +569,24 @@ func build_extreme_climb(theme_id: String, seed_val: int = 0) -> int:
 		# Parte 39 (Edu): bucle "a mano" (más gravedad, se va de lado, angosto)
 		loop.set_meta("loop_hard", true)
 		loop.set_meta("loop_half_w", ClimbRouteBuilder.LOOP_W * 0.5)
+	# Parte 46: paredes a 90° (media vuelta por una pared vertical)
+	for wl in route.get("walls", []):
+		var wall := TrackPiece.new()
+		wall.piece_id = "climb_wall"
+		var wf: Vector3 = wl["fwd"]
+		wall.transform = Transform3D(Basis.looking_at(wf, Vector3.UP), wl["pos"])
+		wall.placement_transform = wall.transform
+		_pieces_root.add_child(wall)
+		wall.add_wall_ride(float(wl["r"]), float(wl["w"]), float(wl["side"]))
+	# Turbos en el piso (antes de paredes y mega saltos)
+	for bp in route.get("boosts", []):
+		var bpc := TrackPiece.new()
+		bpc.piece_id = "climb_boost"
+		var bf: Vector3 = bp["fwd"]
+		bpc.transform = Transform3D(Basis.looking_at(bf, Vector3.UP), bp["pos"])
+		bpc.placement_transform = bpc.transform
+		_pieces_root.add_child(bpc)
+		bpc.add_boost_pad(Vector3.ZERO, 4.0, 4.0)
 	# Tramos congelados (espirales con hielo): zona que resbala
 	var rs: PackedVector3Array = route["samples"]
 	var rw: PackedFloat32Array = route["widths"]
