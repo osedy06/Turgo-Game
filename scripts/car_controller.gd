@@ -989,7 +989,8 @@ func _wall_ride_step(delta: float) -> void:
 		return
 	if _wall_phi >= PI:
 		var ex: Dictionary = TrackPiece.eval_wall_frame(PI, _wall_r, _wall_side)
-		var exit_local: Vector3 = ex["pos"] + (ex["across"] as Vector3) * _wall_s + Vector3(0.0, 0.7, 0.0)
+		# Sale 2,5 m ya dentro de la recta de salida (en la orilla misma el volcado leía vacío)
+		var exit_local: Vector3 = ex["pos"] + (ex["across"] as Vector3) * _wall_s + (ex["forward"] as Vector3) * 2.5 + Vector3(0.0, 0.5, 0.0)
 		var exit_basis := (_wall_piece.global_transform.basis * Basis(Vector3.UP, PI)).orthonormalized()
 		global_transform = Transform3D(exit_basis, _wall_piece.global_transform * exit_local)
 		velocity = (-exit_basis.z) * maxf(_wall_speed, 8.0)
