@@ -1099,7 +1099,7 @@ func _process(delta: float) -> void:
 			hud.update_driving_stats(lap_txt, info_txt, "VUELTA: %.1fs%s" % [lap_time, ("  ·  MEJOR: %.2fs" % _best_lap_time) if _best_lap_time > 0.0 else ""], race_elapsed, progress)
 		else:
 			hud.update_top_stats(current_round, active_max_rounds, endless_mode, track_manager.get_track_piece_count(), _get_lead_score(), race_elapsed, progress)
-		hud.update_telemetry(local_car.current_speed_kmh, local_car.boost_timer > 0.0, local_car.is_drifting, local_car.drift_charge >= 0.55, local_car.is_on_ice, local_car.gear, local_car.manual_gearbox)
+		hud.update_telemetry(local_car.current_speed_kmh, local_car.boost_timer > 0.0, local_car.is_drifting, local_car.drift_charge >= 0.55, local_car.is_on_ice, local_car.gear, local_car.manual_gearbox, local_car.drift_charge / 1.2)
 		if active_mode == GameMode.GTA_PARKOUR:
 			hud.update_live_position(0, 0)
 		else:
@@ -1126,7 +1126,7 @@ func _process(delta: float) -> void:
 			if human_spot == null and is_local_2p:
 				human_spot = parking_arena.get_active_parking_spot_for(all_cars[1])
 		hud.update_parking_lock(human_spot)
-		hud.update_telemetry(local_car.current_speed_kmh, local_car.boost_timer > 0.0, local_car.is_drifting, local_car.drift_charge >= 0.55, local_car.is_on_ice, local_car.gear, local_car.manual_gearbox)
+		hud.update_telemetry(local_car.current_speed_kmh, local_car.boost_timer > 0.0, local_car.is_drifting, local_car.drift_charge >= 0.55, local_car.is_on_ice, local_car.gear, local_car.manual_gearbox, local_car.drift_charge / 1.2)
 
 		if Input.is_action_just_pressed("restart_round"):
 			_respawn_local_car()
@@ -1147,7 +1147,7 @@ func _process(delta: float) -> void:
 		if weather:
 			weather.update_weather(delta, local_car.global_position, racers, null, false)
 		hud.update_collapse_stats(alive_cnt, tiles_left, _get_lead_score(), collapse_elapsed)
-		hud.update_telemetry(local_car.current_speed_kmh, local_car.boost_timer > 0.0, local_car.is_drifting, local_car.drift_charge >= 0.55, local_car.is_on_ice, local_car.gear, local_car.manual_gearbox)
+		hud.update_telemetry(local_car.current_speed_kmh, local_car.boost_timer > 0.0, local_car.is_drifting, local_car.drift_charge >= 0.55, local_car.is_on_ice, local_car.gear, local_car.manual_gearbox, local_car.drift_charge / 1.2)
 
 
 func _respawn_local_car() -> void:

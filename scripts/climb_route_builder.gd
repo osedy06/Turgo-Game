@@ -2292,6 +2292,14 @@ static func build_tower_decor(route: Dictionary, rng: RandomNumberGenerator) -> 
 		var length := 9.5 if piece == "grua" else (8.0 if piece == "pila_contenedores" else 12.0)
 		var sc3 := edu_scale(piece, length)
 		var face := atan2(ctr.x - pos.x, ctr.z - pos.z)
+		var over_road := false
+		for q in pts:
+			if Vector2(q.x - pos.x, q.z - pos.z).length() < 16.0 and pos.y > q.y - 12.0 and pos.y < q.y + 18.0:
+				over_road = true
+				break
+		if over_road:
+			y += rng.randf_range(26.0, 40.0)
+			continue
 		_put(by_piece, piece, Transform3D(Basis(Vector3.UP, face).scaled(Vector3(sc3, sc3, sc3)), pos))
 		if piece != "grua":
 			# Base de andamio para que no parezca flotando
@@ -2439,7 +2447,9 @@ static func build_tower_decor(route: Dictionary, rng: RandomNumberGenerator) -> 
 		while yy < top:
 			var free := true
 			for q in pts:
-				if absf(q.y - (yy + c_h * 0.5)) < c_h * 0.5 + 3.0 and Vector2(q.x - hc.x, q.z - hc.z).length() < 9.5:
+				# Nada encima de la carretera hasta 16 m (la cámara de persecución queda libre)
+				var hd := Vector2(q.x - hc.x, q.z - hc.z).length()
+				if hd < 13.0 and yy + c_h > q.y - 2.0 and yy < q.y + 16.0:
 					free = false
 					break
 			if free:

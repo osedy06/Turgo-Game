@@ -153,6 +153,7 @@ var _selected_index: int = 0
 var _countdown_label: Label
 var _race_panel: PanelContainer
 var _speed_label: Label
+var _gauge: Speedometer
 var _status_label: Label
 var _item_panel: PanelContainer
 var _item_label: Label
@@ -449,11 +450,13 @@ func update_live_position(position: int, total: int) -> void:
 	_item_label.add_theme_color_override("font_color", col)
 
 
-func update_telemetry(speed_kmh: float, is_boost: bool, is_drift: bool, drift_ready: bool, is_ice: bool, gear: int = 0, manual: bool = false) -> void:
+func update_telemetry(speed_kmh: float, is_boost: bool, is_drift: bool, drift_ready: bool, is_ice: bool, gear: int = 0, manual: bool = false, nitro: float = 0.0) -> void:
 	var gear_txt := ""
 	if gear > 0:
 		gear_txt = "   %s%d" % ["M" if manual else "A", gear]
 	_speed_label.text = "%03d KM/H%s" % [int(round(speed_kmh)), gear_txt]
+	if _gauge != null:
+		_gauge.set_values(speed_kmh, ("%s%d" % ["M" if manual else "A", gear]) if gear > 0 else "", is_boost, is_drift, nitro)
 	if is_boost:
 		_status_label.text = "⚡ ¡TURBO ACTIVO!"
 		_status_label.add_theme_color_override("font_color", Color("#00f5d4"))
@@ -859,10 +862,10 @@ func _build_ui() -> void:
 	# 4. Race Telemetry Bottom-Right (Cyber-Neon Speedometer!)
 	_race_panel = _make_pill(Color(0.04, 0.08, 0.15, 0.88), Color("#00f5d4"), 2)
 	_race_panel.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	_race_panel.offset_left = -495
-	_race_panel.offset_right = -18
-	_race_panel.offset_top = -108
-	_race_panel.offset_bottom = -18
+	_race_panel.offset_left = -470
+	_race_panel.offset_right = -14
+	_race_panel.offset_top = -212
+	_race_panel.offset_bottom = -152
 	add_child(_race_panel)
 
 	var race_vbox := VBoxContainer.new()
@@ -879,6 +882,16 @@ func _build_ui() -> void:
 	_race_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	race_vbox.add_child(_speed_label)
 	race_vbox.add_child(_status_label)
+	# El número de texto lo reemplaza el velocímetro neón de abajo a la derecha
+	_speed_label.visible = false
+	_gauge = Speedometer.new()
+	_gauge.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	_gauge.offset_left = -470
+	_gauge.offset_right = -14
+	_gauge.offset_top = -144
+	_gauge.offset_bottom = -14
+	_gauge.follow = _race_panel
+	add_child(_gauge)
 
 	# 4B. Live race position pill (Bottom-Left)
 	_item_panel = _make_pill(Color(0.06, 0.09, 0.16, 0.88), Color("#a855f7"), 2)
