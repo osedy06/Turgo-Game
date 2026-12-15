@@ -337,6 +337,9 @@ func apply_palette(
 	roof_accessory = accessory
 
 
+var ground_roll := 0.0 # Parte 44: inclinación lateral del piso (peraltes): el carro se acuesta con la curva
+
+
 func set_body_tilt(pitch: float, yaw: float, roll: float, delta: float) -> void:
 	var t_x := clampf(delta * 10.0, 0.0, 1.0)
 	var t_y := clampf(delta * 9.0, 0.0, 1.0)
@@ -357,7 +360,7 @@ func set_body_tilt(pitch: float, yaw: float, roll: float, delta: float) -> void:
 		# carro. El balanceo lateral también se aplica al carro completo, muy suave.
 		_glb_body_pivot.rotation.z = 0.0
 		if is_instance_valid(_glb_root):
-			_glb_root.rotation.z = lerpf(_glb_root.rotation.z, clampf(roll * 0.25, -0.05, 0.05), t_x)
+			_glb_root.rotation.z = lerpf(_glb_root.rotation.z, ground_roll + clampf(roll * 0.25, -0.05, 0.05), t_x)
 
 
 func reset_tilt() -> void:

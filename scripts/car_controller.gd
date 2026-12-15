@@ -156,9 +156,13 @@ var _loop_hard := false
 var _tip_dir := Vector3.ZERO
 var _tip_timer := 0.0
 var _tip_local := Vector3.ZERO
-const TIP_PTS: Array[Vector3] = [Vector3(0.0, 0.0, 0.0), Vector3(-0.62, 0.0, -0.95), Vector3(0.62, 0.0, -0.95), Vector3(-0.62, 0.0, 0.95), Vector3(0.62, 0.0, 0.95)]
+# Parte 44 (Edu: "medio pone la llanta afuera y ya se cae"): los puntos de prueba van por
+# DENTRO de las llantas (no en su centro): solo vuelca cuando la llanta entera y buena parte
+# de ese lado del carro ya quedó en el aire.
+const TIP_PTS: Array[Vector3] = [Vector3(0.0, 0.0, 0.0), Vector3(-0.12, 0.0, -0.6), Vector3(0.12, 0.0, -0.6), Vector3(-0.12, 0.0, 0.6), Vector3(0.12, 0.0, 0.6)]
 var _loop_half_w := 3.7
 var _loop_drift_dir := 1.0
+var _loop_lat_v := 0.0
 var _portal_cooldown: float = 0.0
 var _bounce_wall_cooldown: float = 0.0
 var _hop_cooldown: float = 0.0
@@ -567,7 +571,7 @@ func _physics_process(delta: float) -> void:
 						loop_steer = Input.get_axis("p2_steer_right", "p2_steer_left")
 					ControlType.BOT:
 						loop_throttle = 1.0
-						loop_steer = clampf(_loop_lat * (1.4 if _loop_hard else 0.5) + (_loop_drift_dir * 0.55 if _loop_hard else 0.0), -1.0, 1.0)
+						loop_steer = clampf(_loop_lat * (1.2 if _loop_hard else 0.5) + (_loop_lat_v * 0.45 if _loop_hard else 0.0), -1.0, 1.0)
 
 			# Player controls lateral line on open-edge loop & throttle against gravity!
 			var grav_k := 14.5
@@ -575,24 +579,32 @@ func _physics_process(delta: float) -> void:
 			var edge := 3.75
 			var stall_v := 6.8
 			if _loop_hard:
-				# Bucle del parkour (Edu: "que uno mismo lo pase"): más gravedad, menos empuje,
-				# el carro se va de lado y hay que corregir con el volante; sin acelerar no sube
+				# Bucle del parkour, Parte 44 (Edu: "sigue dando la vuelta en automático" y "al
+				# ligero contacto con el borde se cae"): lo maneja uno. Sin acelerador el carro
+				# pierde velocidad enseguida y se cae arriba; el volante mueve el carro de lado y la
+				# inercia lateral con la que entraste se mantiene (hay que corregirla). Solo se cae
+				# por el borde cuando el centro del carro ya pasó la orilla (no por rozarla).
 				grav_k = 21.0
-				drive_k = 0.62
-				edge = maxf(1.2, _loop_half_w - 0.45)
+				drive_k = 0.7
+				edge = _loop_half_w + 0.12
 				stall_v = 9.5
-				_loop_lat += _loop_drift_dir * (1.6 + 1.4 * absf(sin(_loop_angle))) * delta
-			_loop_lat -= loop_steer * (4.0 if _loop_hard else 5.2) * delta
+				_loop_lat_v = move_toward(_loop_lat_v, -loop_steer * 3.6, 7.0 * delta)
+				_loop_lat += (_loop_lat_v + _loop_drift_dir * 0.5 * absf(sin(_loop_angle))) * delta
+			else:
+				_loop_lat -= loop_steer * 5.2 * delta
 			var grav_tang := -sin(_loop_angle) * grav_k
 			var drive_acc := loop_throttle * acceleration * drive_k
 			if absf(loop_throttle) < 0.05:
-				drive_acc = (-9.0 if _loop_hard else -4.5) * signf(_loop_speed)
+				drive_acc = (-16.0 if _loop_hard else -4.5) * signf(_loop_speed)
 			_loop_speed = clampf(_loop_speed + (drive_acc + grav_tang) * delta, -8.0, boost_max_speed * 1.08)
 			_loop_angle += (_loop_speed / maxf(2.0, _loop_radius)) * delta
 
 			# Fall off if steering past the open edge OR stalling upside-down without enough speed!
 			var fell_edge := absf(_loop_lat) > edge
 			var stalled_top := (_loop_angle > 1.15 and _loop_angle < 4.95 and _loop_speed < stall_v)
+			# Parado en la pared del bucle (sin acelerar): se cae, no se queda pegado
+			if _loop_hard and _loop_angle > 0.3 and _loop_angle < TAU - 0.3 and absf(_loop_speed) < 2.0:
+				stalled_top = true
 			var rolled_back := (_loop_angle < 0.0)
 			if fell_edge or stalled_top or rolled_back:
 				var cur_f := TrackPiece.eval_loop_360_frame(clampf(_loop_angle, 0.0, TAU), _loop_radius, _loop_z0, _loop_shift)
@@ -796,7 +808,8 @@ func _physics_process(delta: float) -> void:
 			var sfn := global_transform.basis.inverse() * get_floor_normal()
 			if absf(sfn.x) > 0.2:
 				# Lento resbala más; con velocidad el carro se sostiene mejor en la curva
-				lat_speed += sfn.x * 24.0 * clampf(1.4 - absf(fwd_speed) / 20.0, 0.3, 1.0) * delta
+				# Parte 44 (Edu: "queda recto y se resbala"): con velocidad el peralte sostiene el carro
+				lat_speed += sfn.x * 20.0 * clampf(1.25 - absf(fwd_speed) / 14.0, 0.08, 1.0) * delta
 		if _drift_blend > 0.0 and fwd_speed > 0.0 and _knockback_timer <= 0.0:
 			# En derrape la velocidad se conserva: el carro desliza largo en vez de frenarse
 			var spd_after := Vector2(fwd_speed, lat_speed).length()
@@ -1302,10 +1315,13 @@ func _update_visuals(delta: float, fwd_speed: float, lat_speed: float) -> void:
 
 	var target_roll := clampf(-_steer_input * 0.14 - lat_speed * 0.012, -0.26, 0.26)
 	var target_pitch := 0.0
+	var g_roll := 0.0
 	if is_on_floor():
 		var fn := get_floor_normal()
 		var local_n := global_transform.basis.inverse() * fn
 		target_pitch = clampf(atan2(local_n.z, local_n.y), -0.42, 0.42)
+		# Peralte: el carro entero se inclina con el piso (antes quedaba recto y "flotando")
+		g_roll = clampf(-atan2(local_n.x, local_n.y), -0.65, 0.65)
 		if boost_timer > 0.0:
 			target_pitch += 0.06
 		elif _brake_active and fwd_speed > 2.0:
@@ -1314,6 +1330,9 @@ func _update_visuals(delta: float, fwd_speed: float, lat_speed: float) -> void:
 		target_pitch = clampf(velocity.y * 0.035, -0.45, 0.45)
 
 	var drift_yaw := drift_dir * 0.22 if is_drifting else 0.0
+	if not is_on_floor() and absf(velocity.y) < 2.0:
+		g_roll = car_visual.ground_roll # un salto corto entre muestras no lo endereza
+	car_visual.ground_roll = lerpf(car_visual.ground_roll, g_roll, clampf(delta * 8.0, 0.0, 1.0))
 	car_visual.set_body_tilt(target_pitch, drift_yaw, target_roll, delta)
 	car_visual.set_wheel_visuals(_steer_input * 0.42, -fwd_speed * delta * 3.6)
 
@@ -1369,6 +1388,9 @@ func _on_trigger_area_entered(area: Area3D) -> void:
 						_loop_z0 = float(area.get_meta("loop_z0"))
 						_loop_shift = float(area.get_meta("loop_shift"))
 						_loop_lat = clampf(local_p.x, -3.2, 3.2)
+						# Inercia lateral con la que entra (si entra torcido, se sigue yendo de lado)
+						var lp_right := lp.global_transform.basis.x.normalized()
+						_loop_lat_v = clampf(velocity.dot(lp_right), -4.0, 4.0)
 						_loop_angle = 0.02
 						_loop_speed = entry_spd
 						_loop_active = true
