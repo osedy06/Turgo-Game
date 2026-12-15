@@ -1882,10 +1882,11 @@ static func _tw_run(w: Dictionary, rng: RandomNumberGenerator, t: String, m: int
 			w["bank_now"] = 0.0
 			_tw_seg_run(w, 4, Kind.FLAT, lw + 1.0, 0.1)
 		"subida_45":
-			# Kit 17: subida muy empinada que se va parando (llegar con todo)
+			# Kit 17: subida muy empinada (llegar con todo). Parte 46 (Edu: "algo no me deja
+			# subir"): a 39° el carro se quedaba parado; ahora máximo 29° y más recta de impulso
 			w["tag_now"] = "kit"
-			_tw_seg_run(w, 8, Kind.FLAT, lw + 0.6, 0.04)
-			for g in [0.15, 0.25, 0.35, 0.45, 0.55, 0.65, 0.75, 0.8, 0.8, 0.7, 0.5, 0.3, 0.15]:
+			_tw_seg_run(w, 12, Kind.FLAT, lw + 0.6, 0.0)
+			for g in [0.12, 0.2, 0.3, 0.4, 0.48, 0.55, 0.55, 0.5, 0.4, 0.28, 0.15]:
 				_tw_push(w, Kind.RAMP, lw + 0.6, g * STEP)
 			_tw_seg_run(w, 4, Kind.FLAT, lw + 0.6, 0.03)
 		"chicane":

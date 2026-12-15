@@ -2117,6 +2117,9 @@ func _clear_parking_arena() -> void:
 func _place_racers_on_grid(transforms: Array[Transform3D]) -> void:
 	for i in range(racers.size()):
 		var t := transforms[i % transforms.size()]
+		if racers.size() == 1:
+			# Jugando solo: sale centrado (en Parkour la pista se angosta a 3,8 m enseguida)
+			t.origin.x = 0.0
 		racers[i].reset_to_transform(t)
 
 
