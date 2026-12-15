@@ -496,6 +496,8 @@ func _set_garage_backdrop(show: bool) -> void:
 			env.fog_enabled = _garage_env_saved[1]
 			env.volumetric_fog_enabled = _garage_env_saved[2]
 			_garage_env_saved = []
+	if weather:
+		weather.set_post_fx_visible(not show)
 	if not show:
 		_garage_spin = 0.0
 		for c in all_cars:

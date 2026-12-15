@@ -36,6 +36,9 @@ var _season_particles: CPUParticles3D = null
 var _season_particle_mat: StandardMaterial3D = null
 var _fx_anchor: Node3D = null
 var _env_tween: Tween = null
+# Post-procesado liviano (modo Compatibilidad): viñeta en pantalla + ajuste de color
+var _vignette_layer: CanvasLayer = null
+var _vignette_mat: ShaderMaterial = null
 
 
 func setup(world_env: WorldEnvironment, sun_light: DirectionalLight3D, parent_3d: Node3D) -> void:
@@ -55,6 +58,7 @@ func setup(world_env: WorldEnvironment, sun_light: DirectionalLight3D, parent_3d
 	_setup_rain_fx()
 	_setup_wind_fx()
 	_setup_season_fx()
+	_setup_post_fx()
 	set_season("cielo", true)
 
 
@@ -302,6 +306,14 @@ func _apply_lighting_preset(w: WeatherState, instant: bool) -> void:
 	var target_hor := Color(0.95, 0.80, 0.82)
 	var target_fog := Color(0.88, 0.85, 0.90)
 	var target_glow := 0.50
+	# Look por mundo: niebla de horizonte, saturación, contraste, exposición y viñeta
+	var look: Dictionary = WORLD_LOOK.get(current_season, WORLD_LOOK["cielo"])
+	var t_fog_d: float = look["fog"]
+	var t_sat: float = look["sat"]
+	var t_con: float = look["con"]
+	var t_exp: float = look["exp"]
+	var t_vig: float = look["vig"]
+	var t_vig_c: Color = look["vig_c"]
 
 	# Base themed sky & lighting palette for all 10 environments!
 	match current_season:
@@ -403,6 +415,8 @@ func _apply_lighting_preset(w: WeatherState, instant: bool) -> void:
 			target_hor = Color(0.14, 0.10, 0.28)
 			target_fog = Color(0.08, 0.09, 0.20)
 			target_glow = 0.95
+			t_fog_d *= 1.6
+			t_vig += 0.1
 		WeatherState.COLLAPSE:
 			target_sun_e = 0.92
 			target_sun_c = Color(1.0, 0.70, 0.52)
@@ -417,7 +431,17 @@ func _apply_lighting_preset(w: WeatherState, instant: bool) -> void:
 	if is_instance_valid(_env_tween):
 		_env_tween.kill()
 
+	if _vignette_mat:
+		_vignette_mat.set_shader_parameter("tint", t_vig_c)
+	env.adjustment_enabled = true
+	env.fog_sun_scatter = look["scatter"]
 	if instant:
+		env.fog_density = t_fog_d
+		env.adjustment_saturation = t_sat
+		env.adjustment_contrast = t_con
+		env.tonemap_exposure = t_exp
+		if _vignette_mat:
+			_vignette_mat.set_shader_parameter("strength", t_vig)
 		_sun_light.light_energy = target_sun_e
 		_sun_light.light_color = target_sun_c
 		_sun_light.rotation_degrees = target_sun_rot
@@ -437,6 +461,12 @@ func _apply_lighting_preset(w: WeatherState, instant: bool) -> void:
 	_env_tween.tween_property(env, "ambient_light_energy", target_amb_e, 1.6)
 	_env_tween.tween_property(env, "fog_light_color", target_fog, 1.6)
 	_env_tween.tween_property(env, "glow_intensity", target_glow, 1.6)
+	_env_tween.tween_property(env, "fog_density", t_fog_d, 1.6)
+	_env_tween.tween_property(env, "adjustment_saturation", t_sat, 1.6)
+	_env_tween.tween_property(env, "adjustment_contrast", t_con, 1.6)
+	_env_tween.tween_property(env, "tonemap_exposure", t_exp, 1.6)
+	if _vignette_mat:
+		_env_tween.tween_property(_vignette_mat, "shader_parameter/strength", t_vig, 1.6)
 	if _sky_mat:
 		_env_tween.tween_property(_sky_mat, "sky_top_color", target_top, 1.6)
 		_env_tween.tween_property(_sky_mat, "sky_horizon_color", target_hor, 1.6)
@@ -494,6 +524,59 @@ func _setup_wind_fx() -> void:
 	_wind_particles.mesh = bm
 	_wind_particles.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_fx_anchor.add_child(_wind_particles)
+
+
+const WORLD_LOOK := {
+	"cielo":     {"fog": 0.0011, "sat": 1.16, "con": 1.12, "exp": 0.82, "vig": 0.30, "vig_c": Color(0.02, 0.05, 0.14), "scatter": 0.25},
+	"hielo":     {"fog": 0.0018, "sat": 1.14, "con": 1.16, "exp": 0.78, "vig": 0.34, "vig_c": Color(0.0, 0.08, 0.18), "scatter": 0.15},
+	"hierba":    {"fog": 0.0014, "sat": 1.18, "con": 1.10, "exp": 0.88, "vig": 0.30, "vig_c": Color(0.02, 0.07, 0.03), "scatter": 0.3},
+	"nieve":     {"fog": 0.0022, "sat": 1.04, "con": 1.14, "exp": 0.78, "vig": 0.32, "vig_c": Color(0.05, 0.08, 0.16), "scatter": 0.1},
+	"forestal":  {"fog": 0.0019, "sat": 1.16, "con": 1.12, "exp": 0.88, "vig": 0.42, "vig_c": Color(0.0, 0.05, 0.02), "scatter": 0.35},
+	"lava":      {"fog": 0.0026, "sat": 1.22, "con": 1.14, "exp": 0.98, "vig": 0.50, "vig_c": Color(0.18, 0.02, 0.0), "scatter": 0.6},
+	"agua":      {"fog": 0.0016, "sat": 1.15, "con": 1.10, "exp": 0.88, "vig": 0.32, "vig_c": Color(0.0, 0.07, 0.14), "scatter": 0.2},
+	"futurista": {"fog": 0.0022, "sat": 1.25, "con": 1.12, "exp": 1.05, "vig": 0.48, "vig_c": Color(0.06, 0.0, 0.14), "scatter": 0.1},
+	"desierto":  {"fog": 0.0019, "sat": 1.14, "con": 1.12, "exp": 0.84, "vig": 0.38, "vig_c": Color(0.16, 0.06, 0.0), "scatter": 0.7},
+	"espacio":   {"fog": 0.0012, "sat": 1.20, "con": 1.12, "exp": 1.05, "vig": 0.52, "vig_c": Color(0.02, 0.0, 0.08), "scatter": 0.0},
+}
+
+const VIGNETTE_SHADER := """
+shader_type canvas_item;
+uniform float strength = 0.35;
+uniform vec4 tint : source_color = vec4(0.0, 0.0, 0.0, 1.0);
+void fragment() {
+	vec2 uv = UV - vec2(0.5);
+	uv.x *= 1.45;
+	float d = length(uv);
+	float v = smoothstep(0.32, 0.9, d) * strength;
+	COLOR = vec4(tint.rgb, v);
+}
+"""
+
+
+func _setup_post_fx() -> void:
+	# Viñeta de color por mundo: oscurece suave las esquinas (barata, un solo rectángulo)
+	_vignette_layer = CanvasLayer.new()
+	_vignette_layer.name = "VignetteFX"
+	_vignette_layer.layer = 0
+	var rect := ColorRect.new()
+	rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var sh := Shader.new()
+	sh.code = VIGNETTE_SHADER
+	_vignette_mat = ShaderMaterial.new()
+	_vignette_mat.shader = sh
+	rect.material = _vignette_mat
+	_vignette_layer.add_child(rect)
+	add_child(_vignette_layer)
+	# Sombras del sol más suaves
+	if is_instance_valid(_sun_light):
+		_sun_light.shadow_blur = 1.5
+		_sun_light.light_angular_distance = 0.6
+
+
+func set_post_fx_visible(on: bool) -> void:
+	if is_instance_valid(_vignette_layer):
+		_vignette_layer.visible = on
 
 
 func _setup_season_fx() -> void:
