@@ -30,6 +30,9 @@ static var fire_rings: Array = [] # [muestra de despegue, muestra de aterrizaje]
 static var boost_pads: Array[int] = [] # muestras con turbo en el piso (antes de una L)
 static var tunnels: Array = [] # [desde, hasta]
 static var ice_ranges: Array = [] # [desde, hasta] tramos congelados (espirales angostas con hielo)
+static var banks := PackedFloat32Array() # Parte 54: peralte por muestra en grados (+ = baja el lado derecho)
+static var halfpipe := PackedFloat32Array() # Parte 54: 0..1 cuánto medio tubo hay en cada muestra
+const HP_H := 2.3 # altura de las paredes del half-pipe
 static var last_samples := PackedVector3Array()
 
 static var _road_mats: Dictionary = {}
@@ -74,6 +77,8 @@ static func generate_centerline(layout: String, length_val: int, rng: RandomNumb
 	boost_pads.clear()
 	tunnels.clear()
 	ice_ranges.clear()
+	banks = PackedFloat32Array()
+	halfpipe = PackedFloat32Array()
 	if layout == "circuit":
 		for attempt in range(10):
 			var jitter := lerpf(0.62, 0.16, float(attempt) / 9.0)
@@ -186,7 +191,7 @@ static func _technical_sprint(length_val: int, rng: RandomNumberGenerator) -> Pa
 		var thin_spirals := 0
 		var used := {}
 		while (w["pts"] as PackedVector3Array).size() * SAMPLE_STEP < target and fails < 40:
-			var feats := ["hairpin", "chicane", "ele", "ele_doble", "sweeper", "narrow", "hill", "jump", "viento", "switchback", "drift", "drift", "drift", "hairpin", "espiral", "tunel", "espiral_angosta", "espiral_bajada"]
+			var feats := ["hairpin", "chicane", "ele", "ele_doble", "sweeper", "narrow", "hill", "jump", "viento", "switchback", "drift", "drift", "drift", "hairpin", "espiral", "tunel", "espiral_angosta", "espiral_bajada", "peralte", "peralte", "peralte_s", "halfpipe", "halfpipe"]
 			var feat: String = feats[rng.randi_range(0, feats.size() - 1)]
 			# Parte 53 (Edu: "se repiten mucho los mismos tramos"): máximo 3 de cada tipo por pista
 			if int(used.get(feat, 0)) >= 3:
@@ -323,6 +328,38 @@ static func _technical_sprint(length_val: int, rng: RandomNumberGenerator) -> Pa
 					_t_arc(trial, rng.randf_range(22.0, 30.0), rng.randf_range(60.0, 100.0), side, TECH_W, 0.0)
 					_t_straight(trial, rng.randi_range(4, 7), TECH_W, 0.0)
 					trial["tunel"] = [t0 + 1, (trial["pts"] as PackedVector3Array).size() - 1]
+				"peralte":
+					# Parte 54 (Edu): curva larga MUY inclinada (28-34°) tipo pared: se toma a fondo
+					if absf(h) > 5.0:
+						side = -signf(h)
+					_t_straight(trial, rng.randi_range(6, 9), TECH_W, 0.0)
+					trial["bank_now"] = rng.randf_range(28.0, 34.0) * side
+					_t_arc(trial, rng.randf_range(24.0, 34.0), rng.randf_range(80.0, 120.0), side, TECH_W + 1.5, 0.0)
+					trial["bank_now"] = 0.0
+					_t_straight(trial, rng.randi_range(6, 9), TECH_W, 0.0)
+				"peralte_s":
+					# Dos curvas peraltadas encadenadas: el peralte cambia de lado en medio
+					_t_straight(trial, rng.randi_range(6, 9), TECH_W, 0.0)
+					var bs := rng.randf_range(26.0, 32.0)
+					var ang := rng.randf_range(70.0, 100.0)
+					trial["bank_now"] = bs * side
+					_t_arc(trial, rng.randf_range(24.0, 30.0), ang, side, TECH_W + 1.5, 0.0)
+					trial["bank_now"] = 0.0
+					_t_straight(trial, 4, TECH_W + 1.5, 0.0)
+					trial["bank_now"] = -bs * side
+					_t_arc(trial, rng.randf_range(24.0, 30.0), ang, -side, TECH_W + 1.5, 0.0)
+					trial["bank_now"] = 0.0
+					_t_straight(trial, rng.randi_range(6, 9), TECH_W, 0.0)
+				"halfpipe":
+					# Medio tubo: el piso es una U, puedes subir por las paredes de lado a lado
+					_t_straight(trial, 4, 12.0, 0.0)
+					trial["hp_now"] = 1.0
+					_t_straight(trial, rng.randi_range(8, 12), 12.0, 0.0)
+					_t_arc(trial, rng.randf_range(40.0, 60.0), rng.randf_range(25.0, 45.0), side, 12.0, 0.0)
+					_t_straight(trial, rng.randi_range(6, 10), 12.0, 0.0)
+					trial["hp_now"] = 0.0
+					_t_straight(trial, 5, 12.0, 0.0)
+					_t_straight(trial, 3, TECH_W, 0.0)
 				"sweeper":
 					_t_arc(trial, rng.randf_range(26.0, 40.0), rng.randf_range(70.0, 120.0), side, TECH_W, rng.randf_range(-0.07, 0.07))
 				"narrow":
@@ -435,6 +472,22 @@ static func _technical_sprint(length_val: int, rng: RandomNumberGenerator) -> Pa
 			ws[i] = lerpf(ENTRY_WIDTH, ws[i], t)
 			ws[n - 1 - i] = lerpf(ENTRY_WIDTH, ws[n - 1 - i], t)
 		custom_widths = ws
+		# Peraltes y half-pipe: suavizados para entrar y salir sin escalón
+		var bk_raw: PackedFloat32Array = w.get("bk", PackedFloat32Array())
+		var hp_raw: PackedFloat32Array = w.get("hp", PackedFloat32Array())
+		banks = PackedFloat32Array(); banks.resize(n)
+		halfpipe = PackedFloat32Array(); halfpipe.resize(n)
+		for i in range(n):
+			var sb := 0.0
+			var sh := 0.0
+			var cnt := 0
+			for k in range(-3, 4):
+				var q := clampi(i + k, 0, n - 1)
+				sb += bk_raw[q] if q < bk_raw.size() else 0.0
+				sh += hp_raw[q] if q < hp_raw.size() else 0.0
+				cnt += 1
+			banks[i] = sb / float(cnt)
+			halfpipe[i] = sh / float(cnt)
 		last_samples = pts
 		return pts
 	return PackedVector3Array()
@@ -458,6 +511,12 @@ static func _t_push(w: Dictionary, p: Vector3, width: float, grade: float, flag:
 	var gr: PackedFloat32Array = w["grade"]
 	gr.append(grade)
 	w["grade"] = gr
+	var bka: PackedFloat32Array = w.get("bk", PackedFloat32Array())
+	bka.append(float(w.get("bank_now", 0.0)))
+	w["bk"] = bka
+	var hpa: PackedFloat32Array = w.get("hp", PackedFloat32Array())
+	hpa.append(float(w.get("hp_now", 0.0)))
+	w["hp"] = hpa
 	# Altura aproximada (sin suavizar) para permitir pasos elevados sobre la pista anterior
 	var ys: PackedFloat32Array = w.get("ys", PackedFloat32Array())
 	var y_prev := ys[ys.size() - 1] if ys.size() > 0 else 0.0
@@ -588,7 +647,21 @@ static func frame_at(samples: PackedVector3Array, i: int) -> Transform3D:
 		fwd = Vector3.FORWARD
 	fwd = fwd.normalized()
 	var right := fwd.cross(Vector3.UP).normalized()
-	return Transform3D(Basis(right, Vector3.UP, -fwd), samples[i])
+	var upv := Vector3.UP
+	if _is_main(samples) and absf(banks[i]) > 0.01:
+		var bk := deg_to_rad(banks[i])
+		right = (right * cos(bk) - Vector3.UP * sin(bk)).normalized()
+		upv = (-fwd).cross(right).normalized()
+	return Transform3D(Basis(right, upv, -fwd), samples[i])
+
+
+static func _is_main(samples: PackedVector3Array) -> bool:
+	var n := samples.size()
+	return n > 1 and banks.size() == n and last_samples.size() == n and samples[0] == last_samples[0] and samples[n - 1] == last_samples[n - 1]
+
+
+static func hp_at(samples: PackedVector3Array, i: int) -> float:
+	return halfpipe[i] if _is_main(samples) and halfpipe.size() == samples.size() else 0.0
 
 
 static var _stud_m: StandardMaterial3D = null
@@ -1326,6 +1399,42 @@ static func _build_segment_mesh(p: TrackPiece, samples: PackedVector3Array, radi
 		var l1 := c1 - lr1 * w1
 		var rr0 := c0 + lr0 * w0
 		var rr1 := c1 + lr1 * w1
+		# Parte 54: half-pipe (sección en U con paredes que se pueden subir)
+		var hp0 := hp_at(samples, i)
+		var hp1 := hp_at(samples, i + 1)
+		if hp0 > 0.01 or hp1 > 0.01:
+			var K := 14
+			for k in range(K):
+				var u0 := -1.0 + 2.0 * float(k) / float(K)
+				var u1 := -1.0 + 2.0 * float(k + 1) / float(K)
+				var a0 := c0 + lr0 * (u0 * w0) + Vector3.UP * (HP_H * hp0 * pow(absf(u0), 2.4))
+				var b0 := c0 + lr0 * (u1 * w0) + Vector3.UP * (HP_H * hp0 * pow(absf(u1), 2.4))
+				var a1 := c1 + lr1 * (u0 * w1) + Vector3.UP * (HP_H * hp1 * pow(absf(u0), 2.4))
+				var b1 := c1 + lr1 * (u1 * w1) + Vector3.UP * (HP_H * hp1 * pow(absf(u1), 2.4))
+				TrackPiece._add_quad_cw(road, a0, a1, b1, b0, Vector3.UP)
+				# franjas de color en las paredes para leer la curva
+				if absf(u0) > 0.55 and (i / 2) % 2 == 0:
+					var lift := Vector3(0.0, 0.02, 0.0)
+					TrackPiece._add_quad_cw(curb_red, a0 + lift, a1 + lift, b1 + lift, b0 + lift, Vector3.UP)
+					has_curb = true
+			# Borde: labio casi vertical arriba de cada pared (te mantiene adentro)
+			for sd: float in [-1.0, 1.0]:
+				var e0 := c0 + lr0 * (sd * w0) + Vector3.UP * (HP_H * hp0)
+				var e1 := c1 + lr1 * (sd * w1) + Vector3.UP * (HP_H * hp1)
+				var t0 := e0 + lr0 * (sd * 0.5) + Vector3.UP * (1.3 * hp0 + 0.05)
+				var t1 := e1 + lr1 * (sd * 0.5) + Vector3.UP * (1.3 * hp1 + 0.05)
+				if sd < 0.0:
+					TrackPiece._add_quad_cw(road, t0, t1, e1, e0, lr0)
+				else:
+					TrackPiece._add_quad_cw(road, e0, e1, t1, t0, -lr0)
+				TrackPiece._add_quad_cw(curb_white, t0 + Vector3(0, -0.01, 0), t1 + Vector3(0, -0.01, 0), t1 + down, t0 + down, lr0 * sd)
+				has_curb = true
+			# Fondo
+			TrackPiece._add_quad_cw(road, rr0 + down, rr1 + down, l1 + down, l0 + down, Vector3.DOWN)
+			if i % 4 < 2:
+				var up2 := Vector3(0.0, 0.012, 0.0)
+				TrackPiece._add_quad_cw(lines, c0 - lr0 * 0.16 + up2, c1 - lr1 * 0.16 + up2, c1 + lr1 * 0.16 + up2, c0 + lr0 * 0.16 + up2, Vector3.UP)
+			continue
 		# Calzada: superficie, fondo y laterales
 		if is_kick:
 			TrackPiece._add_quad_cw(kick_st, l0 + Vector3(0, 0.01, 0), l1 + Vector3(0, 0.01, 0), rr1 + Vector3(0, 0.01, 0), rr0 + Vector3(0, 0.01, 0), Vector3.UP)
