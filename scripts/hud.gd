@@ -2207,7 +2207,7 @@ func _build_garage_panel() -> void:
 	wheel_row.add_theme_constant_override("separation", 7)
 	gv.add_child(wheel_row)
 	_garage_wheel_btns.clear()
-	var wheel_names := ["Deportivas", "Monster", "Neón", "Slick F1"]
+	var wheel_names := ["Deportivas", "Monster", "Neón", "Slick Pro"]
 	for i in range(wheel_names.size()):
 		var wb := Button.new()
 		wb.text = wheel_names[i]
@@ -2321,7 +2321,7 @@ func _update_garage_class_card(style_idx: int) -> void:
 	var profiles: Array[Dictionary] = [
 		{"vals": [84, 78, 96, 62], "perk": "⚡ Deportivo: Derrape Maestro (+38% carga de mini-turbo)"},
 		{"vals": [78, 98, 72, 84], "perk": "🔥 Muscle V8: Salida Explosiva + Empuje en choques (+35%)"},
-		{"vals": [100, 86, 94, 42], "perk": "🏁 Fórmula: Velocidad Punta Máxima y Giro F1 quirúrgico"},
+		{"vals": [100, 86, 94, 42], "perk": "🏁 Fórmula: Velocidad Punta Máxima y Giro de precisión quirúrgico"},
 		{"vals": [72, 82, 76, 98], "perk": "❄️ 4x4 Baja: Inmune al Hielo y aterrizajes súper estables"},
 		{"vals": [74, 74, 68, 100], "perk": "🛡️ Monster 3D: Peso Pesado (+55% resistencia a choques)"},
 	]

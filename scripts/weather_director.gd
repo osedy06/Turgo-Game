@@ -125,7 +125,7 @@ func get_season_badge_text() -> String:
 		"agua":
 			return "🌊 PISTA DE AGUA"
 		"cielo":
-			return "☁️ CIELO HOT-WHEELS"
+			return "☁️ CIELO TURBO"
 		"futurista":
 			return "⚡ CIUDAD FUTURISTA"
 		"desierto":
@@ -133,7 +133,7 @@ func get_season_badge_text() -> String:
 		"espacio":
 			return "🌌 ESPACIO + PORTALES"
 		_:
-			return "☁️ CIELO HOT-WHEELS"
+			return "☁️ CIELO TURBO"
 
 
 func get_season_accent_color() -> Color:

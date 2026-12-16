@@ -40,6 +40,7 @@ var main_ref: Node = null # main.gd (para leer apariencia, progreso y la sala)
 var _home: Control
 var _lobby: Control
 var _join_dialog: Control
+var _credits_dialog: Control
 var _showcase_cars: Array[CarVisualBase] = []
 var _showcase_vp: SubViewport
 
@@ -88,6 +89,8 @@ func _ready() -> void:
 	add_child(_lobby)
 	_join_dialog = _build_join_dialog()
 	add_child(_join_dialog)
+	_credits_dialog = _build_credits_dialog()
+	add_child(_credits_dialog)
 	hide_all()
 
 
@@ -105,7 +108,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	if not visible or not (event is InputEventKey and event.pressed and not event.echo):
 		return
 	if event.keycode == KEY_ESCAPE:
-		if _join_dialog.visible:
+		if _credits_dialog.visible:
+			_credits_dialog.visible = false
+		elif _join_dialog.visible:
 			_join_dialog.visible = false
 		elif _lobby.visible:
 			_on_exit_pressed()
@@ -117,6 +122,7 @@ func hide_all() -> void:
 	_home.visible = false
 	_lobby.visible = false
 	_join_dialog.visible = false
+	_credits_dialog.visible = false
 	if _showcase_vp:
 		_showcase_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 
@@ -279,14 +285,17 @@ func _build_home() -> Control:
 	# Botones de arriba a la derecha
 	var top := HBoxContainer.new()
 	top.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	top.position = Vector2(-560, 14)
-	top.size = Vector2(546, 36)
+	top.position = Vector2(-680, 14)
+	top.size = Vector2(666, 36)
 	top.alignment = BoxContainer.ALIGNMENT_END
 	top.add_theme_constant_override("separation", 8)
 	root.add_child(top)
 	var join_b := _btn("🔑 Unirse con código", 14, Color(0.05, 0.1, 0.2, 0.9), Color("#38bdf8"), Vector2(0, 34))
 	join_b.pressed.connect(_open_join_dialog)
 	top.add_child(join_b)
+	var cred_b := _btn("★ Créditos", 14, Color(0.05, 0.1, 0.2, 0.9), Color("#facc15"), Vector2(0, 34))
+	cred_b.pressed.connect(func(): _credits_dialog.visible = true)
+	top.add_child(cred_b)
 	var cfg_b := _btn("⚙ Ajustes", 14, Color(0.05, 0.1, 0.2, 0.9), Color("#94a3b8"), Vector2(0, 34))
 	cfg_b.pressed.connect(func(): open_settings_pressed.emit())
 	top.add_child(cfg_b)
@@ -1017,6 +1026,54 @@ func _build_join_dialog() -> Control:
 	cancel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	cancel.pressed.connect(func(): _join_dialog.visible = false)
 	h.add_child(cancel)
+	return root
+
+
+func _build_credits_dialog() -> Control:
+	# Créditos: autor del juego y avisos de licencia del motor (Godot y sus librerías, p. ej. Jolt)
+	var root := ColorRect.new()
+	root.color = Color(0, 0, 0, 0.78)
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.add_child(center)
+	var p := _panel(Color("#facc15"))
+	p.custom_minimum_size = Vector2(760, 560)
+	center.add_child(p)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 8)
+	p.add_child(v)
+	v.add_child(_label("★ CRÉDITOS", 26, Color("#facc15")))
+	v.add_child(_label("TURBO CHAOS 3D", 20, Color.WHITE))
+	v.add_child(_label("Creado por Oscar Villabona (alias Osedy)", 16, Color("#e2e8f0"), false))
+	v.add_child(_label("Modelos 3D, pistas y música: creación propia del proyecto.", 13, Color("#94a3b8"), false))
+	var sc := ScrollContainer.new()
+	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	v.add_child(sc)
+	var txt := Label.new()
+	txt.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	txt.custom_minimum_size = Vector2(720, 0)
+	txt.add_theme_font_size_override("font_size", 11)
+	txt.add_theme_color_override("font_color", Color("#cbd5e1"))
+	var t := "Hecho con Godot Engine (godotengine.org), licencia MIT:\n\n" + Engine.get_license_text() + "\n\nComponentes de terceros incluidos en el motor (entre ellos Jolt Physics):\n"
+	for info in Engine.get_copyright_info():
+		var parts: Array = info.get("parts", [])
+		var lic := ""
+		var cr := ""
+		if not parts.is_empty():
+			lic = str(parts[0].get("license", ""))
+			cr = ", ".join(PackedStringArray(parts[0].get("copyright", [])))
+		t += "• " + str(info.get("name", "")) + " (" + lic + ") " + cr + "\n"
+	t += "\nLicencias completas:\n"
+	var lic_info := Engine.get_license_info()
+	for k in lic_info.keys():
+		t += "\n— " + str(k) + " —\n" + str(lic_info[k]) + "\n"
+	txt.text = t
+	sc.add_child(txt)
+	var close := _btn("CERRAR", 18, Color("#1f2937"), Color("#6b7280"), Vector2(0, 44))
+	close.pressed.connect(func(): _credits_dialog.visible = false)
+	v.add_child(close)
 	return root
 
 

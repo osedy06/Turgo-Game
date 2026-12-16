@@ -127,7 +127,7 @@ const BUILDABLE_PIECES: Array[Dictionary] = [
 		"id": "loop_360",
 		"name": "Aro 360° Turbo",
 		"tag": "ARO 360°",
-		"desc": "Rizo vertical Hot-Wheels de 360° con turbo antigravedad y torres de acero.",
+		"desc": "Rizo vertical de 360° con turbo antigravedad y torres de acero.",
 		"color": Color("#f97316"),
 	},
 	{
@@ -349,7 +349,7 @@ const BUILDABLE_PIECES: Array[Dictionary] = [
 	},
 	{
 		"id": "parkour_containers",
-		"name": "Contenedores GTA",
+		"name": "Contenedores Acrobáticos",
 		"tag": "PARKOUR",
 		"desc": "Contenedores flotantes de colores en zigzag suspendidos en el cielo.",
 		"color": Color("#f97316"),
@@ -358,7 +358,7 @@ const BUILDABLE_PIECES: Array[Dictionary] = [
 		"id": "parkour_rainbow_steps",
 		"name": "Escalera Arcoíris",
 		"tag": "PARKOUR",
-		"desc": "Ascenso vibrante sobre bloques arcoíris estilo GTA V Parkour.",
+		"desc": "Ascenso vibrante sobre bloques arcoíris estilo parkour acrobático.",
 		"color": Color("#ec4899"),
 	},
 	{
@@ -379,7 +379,7 @@ const BUILDABLE_PIECES: Array[Dictionary] = [
 		"id": "parkour_tube",
 		"name": "Tubo Acrobático",
 		"tag": "STUNT",
-		"desc": "Medio tubo rayado de alta velocidad estilo GTA V Stunt Race.",
+		"desc": "Medio tubo rayado de alta velocidad estilo carrera acrobática.",
 		"color": Color("#22c55e"),
 	},
 	{
@@ -391,7 +391,7 @@ const BUILDABLE_PIECES: Array[Dictionary] = [
 	},
 	{
 		"id": "parkour_megaramp",
-		"name": "Mega Rampa GTA",
+		"name": "Mega Rampa Turbo",
 		"tag": "MEGA SALTO",
 		"desc": "Bajada vertiginosa con turbo directo a un salto gigante sobre pista estrecha.",
 		"color": Color("#06b6d4"),

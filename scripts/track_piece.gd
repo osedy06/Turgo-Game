@@ -702,7 +702,7 @@ func add_slope_section(length: float, delta_y: float, width: float, accent_col: 
 	exit_transform = Transform3D(Basis.IDENTITY, Vector3(0.0, delta_y, -length))
 
 
-func add_elevated_curve(radius: float, width: float, angle_rad: float, delta_y: float, turn_right: bool, segments: int = 16, solid_outer_wall: bool = true, hotwheels_style: bool = true) -> void:
+func add_elevated_curve(radius: float, width: float, angle_rad: float, delta_y: float, turn_right: bool, segments: int = 16, solid_outer_wall: bool = true, estilo_naranja: bool = true) -> void:
 	# Versatile curved track builder for Long Sweeping Curves, Tight L-Corners, and Elevated Spirals!
 	var half_w := width * 0.5
 	var st := SurfaceTool.new()
@@ -769,7 +769,7 @@ func add_elevated_curve(radius: float, width: float, angle_rad: float, delta_y: 
 		var inner_arc := maxf(0.4, (radius - half_w + 0.18) * (a1 - a0))
 
 		var outer_mat: Material = mat_edge_glow()
-		var inner_mat: Material = (orange_mat if (i % 4 < 2) else blue_mat) if hotwheels_style else (red_mat if (i % 2 == 0) else white_mat)
+		var inner_mat: Material = (orange_mat if (i % 4 < 2) else blue_mat) if estilo_naranja else (red_mat if (i % 2 == 0) else white_mat)
 		add_box(outer_pos + Vector3(0.0, 0.022, 0.0), Vector3(0.24, 0.044, outer_arc + 0.06), outer_mat, Vector3(pitch_deg, rad_to_deg(yaw), 0.0), false)
 		add_box(inner_pos + Vector3(0.0, 0.018, 0.0), Vector3(0.22, 0.036, inner_arc + 0.06), inner_mat, Vector3(pitch_deg, rad_to_deg(yaw), 0.0), false)
 
@@ -786,7 +786,7 @@ func add_elevated_curve(radius: float, width: float, angle_rad: float, delta_y: 
 
 	var mi := MeshInstance3D.new()
 	mi.mesh = st.commit()
-	mi.material_override = mat_hw_orange() if (hotwheels_style and absf(delta_y) > 0.5) else mat_asphalt()
+	mi.material_override = mat_hw_orange() if (estilo_naranja and absf(delta_y) > 0.5) else mat_asphalt()
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	add_child(mi)
 	_all_meshes.append(mi)

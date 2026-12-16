@@ -255,7 +255,7 @@ func apply_class_stats(style: CarVisualBase.BodyStyle) -> void:
 			bump_power = 1.35
 		CarVisualBase.BodyStyle.FORMULA:
 			car_class_name = "Fórmula Apex GP-X"
-			car_class_perk = "🏁 Velocidad Punta Máxima y Giro F1"
+			car_class_perk = "🏁 Velocidad Punta Máxima y Giro de precisión"
 			max_speed = 24.4
 			boost_max_speed = 31.4
 			acceleration = 28.6
