@@ -2696,6 +2696,12 @@ func _refresh_scenic_island_clearance() -> void:
 
 		node.visible = not blocked
 
+	# Nubes de adorno: ninguna puede tocar la carretera
+	if is_instance_valid(_scenic_clouds_root) and is_instance_valid(track_manager):
+		track_manager.hide_children_touching_track(_scenic_clouds_root, 2.0)
+	if is_instance_valid(_space_decor_root) and is_instance_valid(track_manager):
+		track_manager.hide_children_touching_track(_space_decor_root, 2.0)
+
 
 var music: MusicDirector = null
 

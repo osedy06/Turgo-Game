@@ -1044,6 +1044,61 @@ func refresh_biome_scenery() -> void:
 					if rng.randf() < 0.55:
 						var rock_pos: Vector3 = prop_pos + right_v * (s_dir * 1.3) + fwd_v * 0.9
 						VisualProps.spawn_glb(_scenery_root, "boulder_cluster", rock_pos, Vector3(0.0, rng.randf_range(0.0, 360.0), 0.0), Vector3.ONE * rng.randf_range(0.7, 1.2))
+	hide_children_touching_track(_scenery_root, 0.0)
+
+
+# Edu (Carrera en agua): rocas/islas/nubes de adorno atravesaban la carretera.
+# Oculta cada hijo de root cuya caja toque el corredor de la pista (ancho + altura del carro).
+func hide_children_touching_track(root: Node, margin: float = 2.5) -> int:
+	if root == null or all_world_waypoints.size() < 2:
+		return 0
+	var pts: Array[Vector3] = []
+	var tb := AABB(all_world_waypoints[0], Vector3.ZERO)
+	for i in range(all_world_waypoints.size() - 1):
+		var a: Vector3 = all_world_waypoints[i]
+		var b: Vector3 = all_world_waypoints[i + 1]
+		var steps := maxi(1, int(ceil(a.distance_to(b) / 2.0)))
+		for k in range(steps):
+			pts.append(a.lerp(b, float(k) / float(steps)))
+		tb = tb.expand(b)
+	tb = tb.grow(12.0)
+	var hidden := 0
+	for child in root.get_children():
+		if not (child is Node3D):
+			continue
+		var box := _geometry_aabb(child as Node3D)
+		if box.size == Vector3.ZERO:
+			continue
+		box = box.grow(margin)
+		var touching := false
+		if box.intersects(tb):
+			for p in pts:
+				# corredor: ancho de la carretera (10 m), desde 1,5 m bajo la pista hasta 7 m encima
+				if box.intersects(AABB(p + Vector3(-5.0, -1.5, -5.0), Vector3(10.0, 8.5, 10.0))):
+					touching = true
+					break
+		(child as Node3D).visible = not touching
+		if touching:
+			hidden += 1
+	return hidden
+
+
+static func _geometry_aabb(n: Node3D) -> AABB:
+	var out := AABB()
+	var first := true
+	var stack: Array[Node] = [n]
+	while not stack.is_empty():
+		var c: Node = stack.pop_back()
+		stack.append_array(c.get_children())
+		if c is GeometryInstance3D:
+			var g := c as GeometryInstance3D
+			var bb: AABB = g.global_transform * g.get_aabb()
+			if first:
+				out = bb
+				first = false
+			else:
+				out = out.merge(bb)
+	return out
 
 
 func _is_clear_of_track(world_pos: Vector3, min_horiz_dist: float, max_dy: float = 7.5) -> bool:
