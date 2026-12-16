@@ -16,8 +16,8 @@ config/features=PackedStringArray("4.7", "GL Compatibility")
 config/icon="res://assets/ui/icono_tc3d.png"
 config/windows_native_icon="res://assets/ui/icono_tc3d.ico"
 boot_splash/bg_color=Color(0.02, 0.03, 0.06, 1)
-boot_splash/image="res://assets/ui/edu/logo.png"
-boot_splash/fullsize=false
+boot_splash/image="res://assets/ui/splash_tc3d.png"
+boot_splash/stretch_mode=1
 
 [display]
 
