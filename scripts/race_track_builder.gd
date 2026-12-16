@@ -184,9 +184,14 @@ static func _technical_sprint(length_val: int, rng: RandomNumberGenerator) -> Pa
 		var tuns: Array = []
 		var ices: Array = []
 		var thin_spirals := 0
+		var used := {}
 		while (w["pts"] as PackedVector3Array).size() * SAMPLE_STEP < target and fails < 40:
-			var feats := ["hairpin", "chicane", "ele", "ele", "ele_doble", "sweeper", "narrow", "hill", "jump", "viento", "switchback", "drift", "drift", "hairpin", "espiral", "ele", "tunel", "espiral_angosta", "espiral_angosta", "espiral_bajada"]
+			var feats := ["hairpin", "chicane", "ele", "ele_doble", "sweeper", "narrow", "hill", "jump", "viento", "switchback", "drift", "drift", "drift", "hairpin", "espiral", "tunel", "espiral_angosta", "espiral_bajada"]
 			var feat: String = feats[rng.randi_range(0, feats.size() - 1)]
+			# Parte 53 (Edu: "se repiten mucho los mismos tramos"): máximo 3 de cada tipo por pista
+			if int(used.get(feat, 0)) >= 3:
+				fails += 1
+				continue
 			if feat == "espiral" and (fails > 20 or spirals >= 3):
 				continue
 			if (feat == "jump" or feat == "viento") and jumps >= 7:
@@ -207,9 +212,15 @@ static func _technical_sprint(length_val: int, rng: RandomNumberGenerator) -> Pa
 				side = 1.0
 			match feat:
 				"hairpin":
+					# Parte 53: horquilla de 180° y salida en L hacia el otro lado (así la pista
+					# sigue avanzando; antes casi nunca cabía)
+					if absf(h) > 5.0:
+						side = -signf(h)
 					_t_straight(trial, rng.randi_range(6, 10), TECH_W, rng.randf_range(-0.05, 0.08))
-					_t_arc(trial, rng.randf_range(9.5, 12.0), rng.randf_range(165.0, 195.0), side, TECH_W + 0.6, 0.0)
-					_t_straight(trial, rng.randi_range(5, 9), TECH_W, rng.randf_range(-0.06, 0.08))
+					_t_arc(trial, rng.randf_range(9.5, 12.0), 180.0, side, TECH_W + 0.6, 0.0)
+					_t_straight(trial, rng.randi_range(7, 11), TECH_W, rng.randf_range(-0.06, 0.08))
+					_t_arc(trial, rng.randf_range(8.0, 10.0), 90.0, -side, TECH_W + 0.8, 0.0)
+					_t_straight(trial, rng.randi_range(5, 8), TECH_W, 0.0)
 				"switchback":
 					# Dos horquillas seguidas en sentidos opuestos (zigzag de montaña)
 					_t_straight(trial, rng.randi_range(5, 8), TECH_W, 0.06)
@@ -219,8 +230,12 @@ static func _technical_sprint(length_val: int, rng: RandomNumberGenerator) -> Pa
 					_t_straight(trial, rng.randi_range(4, 7), TECH_W, 0.0)
 				"drift":
 					# Curva larga de radio constante: para entrar derrapando y sostenerlo largo
+					# Parte 53: curva larga y luego otra larga al revés (S de derrape): cabe casi siempre
+					var a1 := rng.randf_range(100.0, 150.0)
 					_t_straight(trial, rng.randi_range(12, 16), TECH_W, 0.0)
-					_t_arc(trial, rng.randf_range(20.0, 30.0), rng.randf_range(150.0, 250.0), side, TECH_W + 1.2, 0.0)
+					_t_arc(trial, rng.randf_range(20.0, 28.0), a1, side, TECH_W + 1.2, 0.0)
+					_t_straight(trial, rng.randi_range(3, 5), TECH_W, 0.0)
+					_t_arc(trial, rng.randf_range(20.0, 28.0), a1 - rng.randf_range(0.0, 40.0), -side, TECH_W + 1.2, 0.0)
 					_t_straight(trial, rng.randi_range(4, 7), TECH_W, 0.0)
 				"ele":
 					# Curva en L: recta rápida y giro seco de 90° (frenar fuerte o entrar derrapando)
@@ -330,6 +345,7 @@ static func _technical_sprint(length_val: int, rng: RandomNumberGenerator) -> Pa
 							"ice": ices.append(trial[key])
 						trial.erase(key)
 				feature_log.append([(w["pts"] as PackedVector3Array).size(), feat])
+				used[feat] = int(used.get(feat, 0)) + 1
 				if feat == "espiral":
 					spirals += 1
 				if feat == "espiral_angosta" or feat == "espiral_bajada":
