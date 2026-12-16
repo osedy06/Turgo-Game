@@ -53,14 +53,14 @@ var parking_time_left: float = PARKING_START_TIME
 var racers: Array[CarController] = [] # solo los carros en juego (sin bots)
 var all_cars: Array[CarController] = [] # los 4 carros (índice = puesto/slot)
 var racer_appearances: Array[Dictionary] = [
-	{"body": Color("#5b21b6"), "secondary": Color("#f8fafc"), "neon": Color("#4ade20"), "rim": Color("#475569"), "style": CarVisualBase.BodyStyle.MONSTER_3D, "wheels": CarVisualBase.WheelStyle.NEON_RING, "accessory": CarVisualBase.RoofAccessory.NONE},
-	{"body": Color("#ef4444"), "secondary": Color("#f8fafc"), "neon": Color("#00f5d4"), "rim": Color("#e2e8f0"), "style": CarVisualBase.BodyStyle.SPORT, "wheels": CarVisualBase.WheelStyle.SPORT, "accessory": CarVisualBase.RoofAccessory.NONE},
-	{"body": Color("#eab308"), "secondary": Color("#f8fafc"), "neon": Color("#00f5d4"), "rim": Color("#1e293b"), "style": CarVisualBase.BodyStyle.FORMULA, "wheels": CarVisualBase.WheelStyle.SLICK_WIDE, "accessory": CarVisualBase.RoofAccessory.NONE},
-	{"body": Color("#16a34a"), "secondary": Color("#f8fafc"), "neon": Color("#ffd166"), "rim": Color("#ffd166"), "style": CarVisualBase.BodyStyle.OFFROAD, "wheels": CarVisualBase.WheelStyle.MONSTER, "accessory": CarVisualBase.RoofAccessory.NONE},
-	{"body": Color("#ec4899"), "secondary": Color("#0f172a"), "neon": Color("#38bdf8"), "rim": Color("#e2e8f0"), "style": CarVisualBase.BodyStyle.MUSCLE_V8, "wheels": CarVisualBase.WheelStyle.SPORT, "accessory": CarVisualBase.RoofAccessory.NONE},
-	{"body": Color("#0ea5e9"), "secondary": Color("#f8fafc"), "neon": Color("#ff4d2e"), "rim": Color("#1e293b"), "style": CarVisualBase.BodyStyle.SPORT, "wheels": CarVisualBase.WheelStyle.NEON_RING, "accessory": CarVisualBase.RoofAccessory.NONE},
-	{"body": Color("#f97316"), "secondary": Color("#0f172a"), "neon": Color("#22c55e"), "rim": Color("#ffd166"), "style": CarVisualBase.BodyStyle.MONSTER_3D, "wheels": CarVisualBase.WheelStyle.MONSTER, "accessory": CarVisualBase.RoofAccessory.NONE},
-	{"body": Color("#f8fafc"), "secondary": Color("#be123c"), "neon": Color("#a855f7"), "rim": Color("#e2e8f0"), "style": CarVisualBase.BodyStyle.FORMULA, "wheels": CarVisualBase.WheelStyle.SLICK_WIDE, "accessory": CarVisualBase.RoofAccessory.NONE},
+	{"body": Color("#6d28d9"), "secondary": Color("#ff8a00"), "neon": Color("#4ade20"), "rim": Color("#ffd166"), "livery": 5, "finish": 1, "style": CarVisualBase.BodyStyle.MONSTER_3D, "wheels": CarVisualBase.WheelStyle.NEON_RING, "accessory": CarVisualBase.RoofAccessory.NONE},
+	{"body": Color("#ff2d2d"), "secondary": Color("#f8fafc"), "neon": Color("#00f5d4"), "rim": Color("#e2e8f0"), "livery": 1, "style": CarVisualBase.BodyStyle.SPORT, "wheels": CarVisualBase.WheelStyle.SPORT, "accessory": CarVisualBase.RoofAccessory.NONE},
+	{"body": Color("#ffd000"), "secondary": Color("#ff3d00"), "neon": Color("#00f5d4"), "rim": Color("#1e293b"), "livery": 7, "style": CarVisualBase.BodyStyle.FORMULA, "wheels": CarVisualBase.WheelStyle.SLICK_WIDE, "accessory": CarVisualBase.RoofAccessory.NONE},
+	{"body": Color("#22c55e"), "secondary": Color("#0f172a"), "neon": Color("#ffd166"), "rim": Color("#ffd166"), "livery": 4, "style": CarVisualBase.BodyStyle.OFFROAD, "wheels": CarVisualBase.WheelStyle.MONSTER, "accessory": CarVisualBase.RoofAccessory.NONE},
+	{"body": Color("#ff3ea5"), "secondary": Color("#0f172a"), "neon": Color("#38bdf8"), "rim": Color("#e2e8f0"), "livery": 1, "finish": 4, "style": CarVisualBase.BodyStyle.MUSCLE_V8, "wheels": CarVisualBase.WheelStyle.SPORT, "accessory": CarVisualBase.RoofAccessory.NONE},
+	{"body": Color("#0ea5e9"), "secondary": Color("#f8fafc"), "neon": Color("#ff4d2e"), "rim": Color("#1e293b"), "livery": 2, "style": CarVisualBase.BodyStyle.SPORT, "wheels": CarVisualBase.WheelStyle.NEON_RING, "accessory": CarVisualBase.RoofAccessory.NONE},
+	{"body": Color("#ff6a00"), "secondary": Color("#0f172a"), "neon": Color("#22c55e"), "rim": Color("#ffd166"), "livery": 9, "style": CarVisualBase.BodyStyle.MONSTER_3D, "wheels": CarVisualBase.WheelStyle.MONSTER, "accessory": CarVisualBase.RoofAccessory.NONE},
+	{"body": Color("#f8fafc"), "secondary": Color("#e11d48"), "neon": Color("#a855f7"), "rim": Color("#e2e8f0"), "livery": 3, "style": CarVisualBase.BodyStyle.FORMULA, "wheels": CarVisualBase.WheelStyle.SLICK_WIDE, "accessory": CarVisualBase.RoofAccessory.NONE},
 ]
 var scores: Dictionary = {} # CarController -> int
 var round_finish_order: Array[CarController] = []

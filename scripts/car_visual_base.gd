@@ -187,6 +187,8 @@ uniform int livery = 0;
 uniform float pearl = 0.0;
 uniform float chameleon = 0.0;
 uniform float glow = 0.0;
+uniform float clearcoat = 1.0;
+uniform float vivid = 1.0;
 uniform mat4 car_inv;
 varying vec3 cpos;
 float hash3(vec3 p) { return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
@@ -238,12 +240,37 @@ void fragment() {
 	float fres = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 1.4);
 	pc = mix(pc, mix(sec, base, m), clamp(fres * 1.6, 0.0, 1.0) * chameleon);
 	pc = mix(pc, pc * 0.6 + vec3(0.42, 0.4, 0.5), fres * pearl);
+	// Parte 51 (Edu: carros más llamativos): color más vivo, arriba más claro y abajo más oscuro
+	float lum = dot(pc, vec3(0.299, 0.587, 0.114));
+	pc = clamp(mix(vec3(lum), pc, 1.0 + vivid * 0.22), 0.0, 1.0);
+	pc *= mix(0.78, 1.08, smoothstep(0.15, 0.95, cpos.y));
 	ALBEDO = pc;
-	EMISSION = pc * glow * (0.55 + 0.45 * fres);
+	// Laca: reflejo falso de cielo/horizonte (funciona igual en modo Compatibilidad)
+	vec3 rw = (INV_VIEW_MATRIX * vec4(reflect(-VIEW, NORMAL), 0.0)).xyz;
+	float sky = smoothstep(-0.08, 0.35, rw.y);
+	float horizon = exp(-abs(rw.y - 0.04) * 30.0);
+	vec3 refl = mix(vec3(0.05, 0.06, 0.09), vec3(0.75, 0.85, 1.0), sky) + vec3(1.0, 0.97, 0.9) * horizon * 1.6;
+	float coat = clearcoat * (1.0 - clamp(rough, 0.0, 1.0)) * (0.12 + 0.88 * pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.0));
+	float rimg = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.0);
+	EMISSION = pc * glow * (0.55 + 0.45 * fres) + refl * coat * 0.9 + pc * rimg * 0.35 * vivid;
 	METALLIC = metal;
 	float n = fract(sin(dot(floor(cpos * 70.0), vec3(12.9898, 78.233, 37.719))) * 43758.5453);
 	ROUGHNESS = clamp(rough + (n - 0.5) * flake, 0.02, 1.0);
-	SPECULAR = 0.6;
+	SPECULAR = 0.6 + 0.3 * clearcoat;
+}
+"""
+# Parte 51: luz de neón bajo el carro (un brillo suave en el piso, del color neón)
+const GLOW_PAD_SHADER := """
+shader_type spatial;
+render_mode unshaded, blend_add, depth_draw_never, cull_disabled, shadows_disabled;
+uniform vec4 col : source_color = vec4(0.0, 1.0, 0.8, 1.0);
+uniform float strength = 1.5;
+void fragment() {
+	vec2 q = (UV - 0.5) * 2.0;
+	float d = length(q * vec2(1.0, 1.0));
+	float a = pow(clamp(1.0 - d, 0.0, 1.0), 1.6) * strength;
+	ALBEDO = col.rgb * a;
+	ALPHA = a;
 }
 """
 const FINISH_PRESETS := [
@@ -282,6 +309,8 @@ var _offroad_rack: Node3D
 var _v8_engine_group: Node3D
 var _bullbar_group: Node3D
 var _underglow_mesh: MeshInstance3D
+var _glow_pad: MeshInstance3D
+var _glow_pad_mat: ShaderMaterial
 
 var _acc_siren: Node3D
 var _acc_turbo: Node3D
@@ -390,7 +419,7 @@ func set_wheel_visuals(steer_angle: float, spin_delta: float) -> void:
 
 func set_effects(braking: bool, flames_visible: bool) -> void:
 	if _mat_brakelight:
-		_mat_brakelight.emission_energy_multiplier = 2.8 if braking else 0.45
+		_mat_brakelight.emission_energy_multiplier = 3.2 if braking else 1.0
 	for flame in _flame_nodes:
 		if is_instance_valid(flame):
 			flame.visible = flames_visible
@@ -423,6 +452,8 @@ func _apply_colors() -> void:
 	if _mat_neon:
 		_mat_neon.albedo_color = accent_neon_color
 		_mat_neon.emission = accent_neon_color
+	if _glow_pad_mat:
+		_glow_pad_mat.set_shader_parameter("col", accent_neon_color)
 	if _mat_accent_paint:
 		_mat_accent_paint.albedo_color = accent_neon_color
 	if _mat_window:
@@ -681,8 +712,8 @@ func _build_car_mesh() -> void:
 	_mat_chrome = _make_mat(Color("#cbd5e1"), 0.16, 0.85)
 	_mat_dark = _make_mat(Color("#0f172a"), 0.62, 0.18)
 	_mat_gunmetal = _make_mat(Color("#334155"), 0.42, 0.55)
-	_mat_headlight = _make_mat(Color("#fef08a"), 0.2, 0.1, Color("#fef08a"), 2.0)
-	_mat_brakelight = _make_mat(Color("#ef4444"), 0.25, 0.1, Color("#ef4444"), 0.45)
+	_mat_headlight = _make_mat(Color("#fffbe0"), 0.2, 0.1, Color("#fff3b0"), 3.2)
+	_mat_brakelight = _make_mat(Color("#ff2a2a"), 0.25, 0.1, Color("#ff2a2a"), 1.1)
 	_mat_flame = _make_mat(Color("#00f5d4"), 0.1, 0.0, Color("#00f5d4"), 2.8)
 	_mat_gold = _make_mat(Color("#ffd166"), 0.22, 0.70, Color("#ffd166"), 0.55)
 	_mat_intake_red = _make_mat(Color("#ef4444"), 0.25, 0.2, Color("#ef4444"), 1.2)
@@ -692,6 +723,21 @@ func _build_car_mesh() -> void:
 	body_pivot = Node3D.new()
 	body_pivot.name = "BodyPivot"
 	add_child(body_pivot)
+
+	_glow_pad = MeshInstance3D.new()
+	_glow_pad.name = "NeonGlowPad"
+	var gq := QuadMesh.new()
+	gq.size = Vector2(3.6, 5.2)
+	gq.orientation = PlaneMesh.FACE_Y
+	_glow_pad.mesh = gq
+	_glow_pad.position = Vector3(0.0, 0.07, 0.0)
+	_glow_pad.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var gs := Shader.new()
+	gs.code = GLOW_PAD_SHADER
+	_glow_pad_mat = ShaderMaterial.new()
+	_glow_pad_mat.shader = gs
+	_glow_pad.material_override = _glow_pad_mat
+	add_child(_glow_pad)
 
 	# Sculpted lower chassis + upper muscular waist
 	_add_box(body_pivot, Vector3(0.0, 0.38, 0.0), Vector3(1.56, 0.36, 2.84), _mat_body)
