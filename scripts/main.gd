@@ -2697,32 +2697,23 @@ func _refresh_scenic_island_clearance() -> void:
 		node.visible = not blocked
 
 
-var music: AudioStreamPlayer = null
+var music: MusicDirector = null
 
 
 func _setup_music() -> void:
-	# Música de fondo original (tools/generar_musica.py): suena en todo el juego, M la silencia
-	var st := load("res://assets/audio/musica_carrera.ogg") as AudioStreamOggVorbis
-	if st == null:
-		return
-	st.loop = true
-	st.loop_offset = 7.5 # la intro suena solo la primera vez
-	music = AudioStreamPlayer.new()
-	music.name = "Music"
-	music.stream = st
-	music.volume_db = -9.0
-	music.bus = "Musica"
-	music.process_mode = Node.PROCESS_MODE_ALWAYS
+	# Música por mundo + ambiente (scripts/music_director.gd); M pausa la música
+	music = MusicDirector.new()
+	music.name = "MusicDirector"
+	music.main_ref = self
 	add_child(music)
-	music.play()
 
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_M:
 		if is_instance_valid(music):
-			music.stream_paused = not music.stream_paused
+			var off := music.toggle_pause()
 			if is_instance_valid(hud):
-				hud.show_toast("🎵 Música %s (M)" % ("apagada" if music.stream_paused else "encendida"), Color("#38bdf8"))
+				hud.show_toast("🎵 Música %s (M)" % ("apagada" if off else "encendida"), Color("#38bdf8"))
 
 
 func _setup_input_map() -> void:

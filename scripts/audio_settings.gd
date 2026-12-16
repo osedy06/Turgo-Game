@@ -1,12 +1,12 @@
 class_name AudioSettings
 extends RefCounted
 
-## Volúmenes del juego por canal (General, Música, Efectos, Motor), guardados en user://ajustes.cfg.
+## Volúmenes del juego por canal (General, Música, Ambiente, Efectos, Motor), guardados en user://ajustes.cfg.
 
 const PATH := "user://ajustes.cfg"
-const BUSES: Array[String] = ["Master", "Musica", "Efectos", "Motor"]
-const LABELS := {"Master": "🔊  Volumen general", "Musica": "🎵  Música", "Efectos": "✨  Efectos", "Motor": "🏎️  Motor"}
-const DEFAULTS := {"Master": 80, "Musica": 70, "Efectos": 80, "Motor": 70}
+const BUSES: Array[String] = ["Master", "Musica", "Ambiente", "Efectos", "Motor"]
+const LABELS := {"Master": "🔊  Volumen general", "Musica": "🎵  Música", "Ambiente": "🌬️  Ambiente", "Efectos": "✨  Efectos", "Motor": "🏎️  Motor"}
+const DEFAULTS := {"Master": 80, "Musica": 70, "Ambiente": 70, "Efectos": 80, "Motor": 70}
 
 static var values: Dictionary = {}
 
