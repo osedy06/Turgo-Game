@@ -909,7 +909,7 @@ static func _ice_mat() -> StandardMaterial3D:
 
 
 static func _add_tunnel(pieces: Array[TrackPiece], samples: PackedVector3Array, a: int, b: int) -> void:
-	# Túnel de concreto (con paredes sólidas) sobre un tramo de la pista
+	# Túnel de cristal (paredes con colisión, pero se ve a través) sobre un tramo de la pista
 	var n := samples.size()
 	b = mini(b, n - 1)
 	if b - a < 4:
@@ -935,15 +935,29 @@ static func _add_tunnel(pieces: Array[TrackPiece], samples: PackedVector3Array, 
 			var nrm := -(f0.basis.x * cos((t0 + t1) * 0.5) + Vector3.UP * sin((t0 + t1) * 0.5)).normalized()
 			TrackPiece._add_quad_cw(st, p00, p10, p11, p01, nrm)
 		if i % 3 == 0:
-			# Franja de luz en el techo
-			var top0 := f0.origin + Vector3.UP * (r0 * 0.75 - 0.42)
-			var top1 := f1.origin + Vector3.UP * (r1 * 0.75 - 0.42)
-			TrackPiece._add_quad_cw(lights, top0 - f0.basis.x * 0.35, top1 - f1.basis.x * 0.35, top1 + f1.basis.x * 0.35, top0 + f0.basis.x * 0.35, Vector3.DOWN)
+			# Parte 52: arcos de neón cada 6 m (la estructura del túnel de cristal)
+			var fr := f0.basis.z.normalized()
+			for k in range(segs):
+				var t0 := PI * float(k) / float(segs)
+				var t1 := PI * float(k + 1) / float(segs)
+				var q0 := f0.origin + f0.basis.x * cos(t0) * (r0 - 0.06) + Vector3.UP * (sin(t0) * (r0 - 0.06) * 0.75 - 0.3)
+				var q1 := f0.origin + f0.basis.x * cos(t1) * (r0 - 0.06) + Vector3.UP * (sin(t1) * (r0 - 0.06) * 0.75 - 0.3)
+				var nr := -(f0.basis.x * cos((t0 + t1) * 0.5) + Vector3.UP * sin((t0 + t1) * 0.5)).normalized()
+				TrackPiece._add_quad_cw(lights, q0 - fr * 0.18, q0 + fr * 0.18, q1 + fr * 0.18, q1 - fr * 0.18, nr)
 	var mi := MeshInstance3D.new()
 	mi.mesh = st.commit()
-	var mat := style_mat("concrete").duplicate() as StandardMaterial3D
+	# Parte 52 (Edu: "en los túneles no se ve nada"): túnel de cristal semitransparente
+	var mat := StandardMaterial3D.new()
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.albedo_color = Color(0.55, 0.85, 1.0, 0.16)
+	mat.metallic = 0.2
+	mat.roughness = 0.05
+	mat.rim_enabled = true
+	mat.rim = 0.6
 	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	h.add_child(mi)
 	var body := StaticBody3D.new()
 	body.collision_layer = 1
@@ -954,7 +968,9 @@ static func _add_tunnel(pieces: Array[TrackPiece], samples: PackedVector3Array, 
 	h.add_child(body)
 	var lmi := MeshInstance3D.new()
 	lmi.mesh = lights.commit()
-	lmi.material_override = VisualProps.make_emissive_mat(Color("#fde68a"), 2.5, 0.2)
+	var rib_m := VisualProps.make_emissive_mat(Color("#7dd3fc"), 1.6, 0.2)
+	rib_m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	lmi.material_override = rib_m
 	lmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	h.add_child(lmi)
 	# Bocas del túnel con franjas de peligro
