@@ -1027,6 +1027,8 @@ const TW_ONCE := ["espiral_torre", "espiral_bajada", "pared_triple", "bucle"]
 
 
 static func _tw_capped(t: String, used: Array) -> bool:
+	if not debug_types.is_empty():
+		return false # pruebas: tramos forzados sin cupo
 	if t == "caida" or t == "travesia":
 		return false
 	if t in TW_FILLER:
@@ -1731,27 +1733,20 @@ static func _tw_run(w: Dictionary, rng: RandomNumberGenerator, t: String, m: int
 			# alturas; de uno a otro se baja, se sube con el mini-salto o se salta con trampolín
 			var bw2 := 5.0 - 0.1 * float(d)
 			_tw_seg_run(w, 3, Kind.FLAT, lw, 0.0)
-			var nbk := rng.randi_range(6, 8)
-			var last_how := -1
+			var nbk := rng.randi_range(4, 5)
 			for q in range(nbk):
 				w["tag_now"] = "bloque"
 				_tw_seg_run(w, 3, Kind.FLAT, bw2, 0.0)
 				w["tag_now"] = ""
 				if q == nbk - 1:
 					break
-				# Parte 46b (Edu se quedó trabado contra un bloque más alto): ya no hay bloques
-				# más altos que haya que subir con el mini-salto; se baja o se salta con trampolín
-				var how := 0 if rng.randf() < 0.45 else 2
-				last_how = how
-				if how == 0:
-					_tw_push(w, Kind.GAP, 0.0, -0.7)
-				elif how == 1:
-					_tw_push(w, Kind.STEPGAP, 0.0, STEP_RISE)
-					(w["hops"] as Array).append((w["kinds"] as PackedInt32Array).size())
-				else:
-					_tw_push(w, Kind.KICK, bw2, KICK_GRADE * STEP)
-					_tw_push(w, Kind.GAP, 0.0, 0.0)
-					_tw_push(w, Kind.GAP, 0.0, -0.3)
+				# Parte 48 (Edu: "más separados para que calculen el salto"): siempre se salta
+				# con trampolín sobre un hueco de 6 a 8 m (a veces cayendo a un bloque más bajo)
+				var ngap := rng.randi_range(3, 4)
+				var drop := -0.25 if rng.randf() < 0.5 else 0.0
+				_tw_push(w, Kind.KICK, bw2, KICK_GRADE * STEP)
+				for gq in range(ngap):
+					_tw_push(w, Kind.GAP, 0.0, drop)
 			_tw_seg_run(w, 3, Kind.RAMP, lw, 0.06)
 		"discos":
 			# Discos a cuadros colgando de cables: saltar de disco en disco y caer en la diana
