@@ -38,13 +38,13 @@ static var theme: String = ""
 static var wind_mult: float = 1.0 # mundo con más o menos viento
 const THEMES := {
 	"hielo": {"road": Color("#9fd4ec"), "rough": 0.06, "metal": 0.15, "a": Color("#0ea5e9"), "b": Color("#f0f9ff")},
-	"nieve": {"road": Color("#c7d2de"), "rough": 0.9, "metal": 0.0, "a": Color("#1d4ed8"), "b": Color("#f8fafc")},
+	"nieve": {"road": Color("#55606f"), "rough": 0.85, "metal": 0.0, "a": Color("#1d4ed8"), "b": Color("#f8fafc")},
 	"desierto": {"road": Color("#a7814d"), "rough": 0.97, "metal": 0.0, "a": Color("#c2410c"), "b": Color("#fde68a")},
 	"lava": {"road": Color("#2a2420"), "rough": 0.85, "metal": 0.0, "a": Color("#f97316"), "b": Color("#1c1917"), "glow": true},
 	"agua": {"road": Color("#1b5f6e"), "rough": 0.35, "metal": 0.1, "a": Color("#14b8a6"), "b": Color("#e0f2fe")},
 	"espacio": {"road": Color("#221d4f"), "rough": 0.5, "metal": 0.2, "a": Color("#a855f7"), "b": Color("#22d3ee"), "glow": true},
 	"futurista": {"road": Color("#0d1220"), "rough": 0.3, "metal": 0.3, "a": Color("#ec4899"), "b": Color("#22d3ee"), "glow": true},
-	"cielo": {"road": Color("#dfe6ef"), "rough": 0.6, "metal": 0.0, "a": Color("#3b82f6"), "b": Color("#ffffff")},
+	"cielo": {"road": Color("#48536d"), "rough": 0.6, "metal": 0.0, "a": Color("#3b82f6"), "b": Color("#ffffff")},
 }
 
 
@@ -162,10 +162,10 @@ static func _sprint_control_points(length_val: int, rng: RandomNumberGenerator, 
 # Tramo A → B técnico: horquillas, chicanas, curvas de 90°, curvones, tramos angostos y
 # lomas. Se arma muestra por muestra y se descarta cualquier pieza que se cruce con lo
 # anterior (salvo que pase muy por encima/debajo).
-const TECH_W := 8.0
-const TECH_NARROW_W := 6.2
+const TECH_W := 9.5 # Edu: caben 8 carros (antes 8,0)
+const TECH_NARROW_W := 7.2 # Edu: hasta 8 carros, que no sea un embudo
 const PROP_DIR := "res://assets/props/propio/"
-const THIN_W := 4.4 # espirales angostas: el carro mide 1,4 m de ancho
+const THIN_W := 7.0 # espirales (antes 4,4): caben 8 carros sin embudo; el hielo sigue siendo el reto
 
 
 static func _technical_sprint(length_val: int, rng: RandomNumberGenerator) -> PackedVector3Array:
@@ -897,13 +897,13 @@ static var _ice_m: StandardMaterial3D = null
 static func _ice_mat() -> StandardMaterial3D:
 	if _ice_m == null:
 		_ice_m = StandardMaterial3D.new()
-		_ice_m.albedo_color = Color(0.72, 0.9, 1.0, 0.82)
+		_ice_m.albedo_color = Color(0.45, 0.85, 1.0, 0.85)
 		_ice_m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		_ice_m.roughness = 0.04
 		_ice_m.metallic = 0.25
 		_ice_m.emission_enabled = true
-		_ice_m.emission = Color(0.35, 0.6, 0.8)
-		_ice_m.emission_energy_multiplier = 0.25
+		_ice_m.emission = Color(0.3, 0.75, 1.0)
+		_ice_m.emission_energy_multiplier = 0.45
 		_ice_m.cull_mode = BaseMaterial3D.CULL_DISABLED
 	return _ice_m
 
