@@ -991,7 +991,8 @@ func refresh_biome_scenery() -> void:
 			bmax = bmax.max(wp)
 		var center := (bmin + bmax) * 0.5
 		var half := maxf(bmax.x - bmin.x, bmax.z - bmin.z) * 0.5
-		for k in range(16):
+		# Parte 48d (Edu: "las montañas atravesaron la pista"): Parkour limpio, sin islas
+		for k in range(16 if ClimbRouteBuilder.tower_decor_level >= 2 else 0):
 			var a := TAU * float(k) / 16.0 + rng.randf_range(-0.15, 0.15)
 			var r := half * 1.42 + rng.randf_range(18.0, 40.0)
 			var pos := Vector3(center.x + sin(a) * r, lerpf(bmin.y - 8.0, bmax.y + 4.0, rng.randf()), center.z - cos(a) * r)
